@@ -53,7 +53,7 @@ func emitSelectedFor(plan *PackagePlan, selected map[string]bool, target transpo
 	var b bytes.Buffer
 	needRegexp := false
 	for _, t := range emitted {
-		if t.Usage&UsageBind == 0 {
+		if t.Usage&(UsageBind|UsageBindObject) == 0 {
 			continue
 		}
 		for _, f := range t.Fields {
@@ -127,6 +127,9 @@ func emitSelectedFor(plan *PackagePlan, selected map[string]bool, target transpo
 		}
 		if t.Usage&UsageWrite != 0 {
 			emitWriter(&b, t, types, target, plan.CBORHTTP)
+		}
+		if t.DirectUsage&UsageBindObject != 0 {
+			emitObjectBinder(&b, t, types)
 		}
 		if t.DirectUsage&UsageScanRows != 0 {
 			if err := emitScanRows(&b, t, types); err != nil {
@@ -442,7 +445,7 @@ func checkForeignFieldDirections(plans []TypePlan) error {
 		needsAppend := t.Usage&(UsageWrite|UsageEncodeJSON) != 0
 		// The binder reads a foreign field out of the request body through the
 		// same decoder call the JSON decoder uses, so it needs the same half.
-		needsDecode := t.Usage&(UsageDecodeJSON|UsageBind) != 0
+		needsDecode := t.Usage&(UsageDecodeJSON|UsageBind|UsageBindObject) != 0
 		for _, f := range t.Fields {
 			if f.Kind != KindForeign || f.JSONSkip {
 				continue

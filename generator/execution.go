@@ -80,6 +80,18 @@ type GenerateRequest struct {
 	// and then type-checks the package they have joined, so the tree it analyzes
 	// is by construction not the tree any set was built from.
 	Packages *PackageSet
+
+	// Types asks for artifacts for named types of this package that no call
+	// site names: a JSON codec, a binder from an already-parsed JSON object, a
+	// form binder, and a standalone JSON Schema. See TypeRequest and Want.
+	//
+	// The codec and binders are emitted into the binding artifact of the file
+	// declaring the type, beside whatever call sites asked for, so a type
+	// reached both ways is generated once. The schema is an ArtifactTypeSchema.
+	//
+	// GenerateArtifacts and GenerateArtifactsWithRoutes read it. GeneratePackage
+	// refuses a request carrying it, since it has no file to write a schema to.
+	Types []TypeRequest
 }
 
 // GenerateResult records generated artifacts or check diagnostics.
@@ -184,6 +196,9 @@ func (g *Generator) GeneratePackage(ctx context.Context, request GenerateRequest
 	}
 	if err := request.validate(); err != nil {
 		return GenerateResult{}, err
+	}
+	if len(request.Types) > 0 {
+		return GenerateResult{}, errors.New("generator: GenerateRequest.Types is read by GenerateArtifacts; GeneratePackage does not support it")
 	}
 	if request.Name == "" {
 		request.Name = "tinybind_gen.go"

@@ -405,8 +405,10 @@ func schemaForKind(kind string) map[string]any {
 		// Rest maps are also expressed as additionalProperties on the parent object
 		// when present; this schema is used if the field appears as a property.
 		return map[string]any{"type": "object", "additionalProperties": true}
-	case KindAny:
+	case KindAny, KindForeign:
 		// The empty schema admits every JSON value, which is what any means.
+		// A foreign type carries its own codec, whose document this generator
+		// never read, so it claims no more about it than any.
 		return map[string]any{}
 	default:
 		return map[string]any{"type": "string"}

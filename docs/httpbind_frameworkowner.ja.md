@@ -150,6 +150,66 @@ calls.Register(generator.CacheKeyCall(
 印を付けた構造体がどう見えるか、生成されるキーが何を含むかは
 [cachekeybind 利用ガイド](cachekeybind.ja.md)を参照。
 
+### 型を名指すコールサイトが無い場合
+
+操作を自分で見つけるフレームワーク —— たとえばディレクトリツリーから —— では、
+関数の引数型や結果型を `Parse[T]` や `WriteAPI[T]` で名指す箇所がどこにもない。
+ディスカバリには読むものがないので、リクエストの側で型を名指す:
+
+```go
+artifacts, err := generator.New(options).GenerateArtifacts(ctx, generator.GenerateRequest{
+	Dir:      directory,
+	Packages: set,
+	Types: []generator.TypeRequest{
+		{Name: "RetireInput", Want: generator.WantDecodeObject | generator.WantSchema | generator.WantFormBind},
+		{Name: "UserDetail", Want: generator.WantEncode | generator.WantSchema},
+	},
+})
+```
+
+名前は、生成対象のパッケージで宣言された修飾なしの struct 型。各ビットが生むもの:
+
+| Want | 生成物 | 出力先 |
+| --- | --- | --- |
+| `WantEncode` | `jsonbind.RegisterEncode` / `RegisterAppend` | binding アーティファクト |
+| `WantDecode` | `jsonbind.RegisterDecode` | binding アーティファクト |
+| `WantFormBind` | `httpbind.RegisterBind`（`Bind[T]` とページの `server-action` が動く） | binding アーティファクト |
+| `WantDecodeObject` | `func BindObject<Type>(data []byte) (<Type>, error)` | binding アーティファクト |
+| `WantSchema` | `const <Type>Schema = "…"`（JSON Schema 2020-12 文書） | `ArtifactTypeSchema` |
+
+コーデックとバインダのビットはコールサイトと同じ usage に入る。だから両方の経路で
+届く型も生成は一度きりで、型を宣言したファイルの binding アーティファクトに入り、
+入れ子の struct は必要なコーデックを得るが自身は登録されない。名前は
+`ObjectBindFuncName` と `SchemaConstName` が綴るので、生成されるレジストリは
+アーティファクトより先にそれを呼べる。
+
+`BindObject<Type>` は、その型のリクエストバインダの JSON 側を、呼び出し側が
+すでにパースしたオブジェクト（JSON-RPC の `params.arguments` など）に対して
+走らせるもの。input / payload 名で読み、`default` を適用し、`check` を走らせ、
+同じ JSON ボディに対して `httpbind.Bind[T]` が返すのと同じ値で失敗する。つまり
+失敗したフィールドを `Fields` に並べた 400 の validation `*HTTPError`、または
+400 のパースエラー。空の文書は `{}` として扱うので、`required` はちゃんと報告される。
+path / query / header / cookie / method / file のフィールドを持つ型は拒否する。
+JSON オブジェクトはそのどれも運ばず、そこへの check は毎回失敗するから。
+適用している変換は `httpbind.MapBindError`。fasthttp ランタイムにも同じ関数があり、
+fasthttp 側のバインダにも同じ `BindObject<Type>` が入る。
+
+スキーマは OpenAPI コンポーネントの規則に従う —— `check` は `minimum`・
+`maxLength`・`format`・`required` に、`enum` と `default` はそのまま、doc コメントは
+型と各フィールドの `description` になる —— うえで、単独の文書に直される。
+入れ子の struct は `$defs` へ移り、自分自身を持つ型は `#` を参照し、ポインタは
+`nullable` ではなく `null` の選択肢に、バイト列は `format: byte` ではなく
+`contentEncoding: base64` になる。型は運ばれ方で記述される。`WantDecodeObject` か
+`WantFormBind` を求められた型はバインダが読む名前で、それ以外はエンコーダが書く
+文書で。両方向で求められた型も定数は一つなので、二つの読み方が食い違う場合
+（json タグが input フィールドの名前を変えている、など）は、どちらかを黙って
+採らずにリクエストを拒否する。
+
+`Types` を読むのは `GenerateArtifacts` と `GenerateArtifactsWithRoutes`。
+`GeneratePackage` は固定の出力ファイルを書くだけでスキーマの行き先が無いので、
+これを拒否する。`Options.TypeRequests` は同じリストを常設オプションとして持つもので、
+生成フィンガープリントに含まれる。
+
 ### 見えないもの
 
 探索は静的でパッケージ内に閉じており、推測せずにその旨を報告する。
