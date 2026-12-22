@@ -54,6 +54,9 @@ const (
 	// ArtifactTransportRoutes registers the derived handlers on the router
 	// TransformOptions.Router names.
 	ArtifactTransportRoutes ArtifactKind = "transport_routes"
+	// ArtifactTypeSchema holds the JSON Schema 2020-12 documents asked for with
+	// WantSchema, one constant per type, for the file that declares the types.
+	ArtifactTypeSchema ArtifactKind = "type_schema"
 )
 
 // ArtifactDestination says where an artifact is written, because a stylesheet
@@ -221,6 +224,11 @@ func (g *Generator) generateArtifacts(ctx context.Context, request GenerateReque
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
+	schemas, err := runner.typeSchemaArtifacts(load)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate type schemas: %w", err)
+	}
+	artifacts = append(artifacts, schemas...)
 	if request.OpenAPI && normalized.openAPI {
 		openAPI, err := runner.openAPIArtifact(load)
 		if err != nil {
@@ -260,6 +268,10 @@ func (request GenerateRequest) applyTo(base Options) Options {
 	}
 	if request.SQLDialect != "" {
 		options.SQLDialect = request.SQLDialect
+	}
+	if len(request.Types) > 0 {
+		// A fresh slice, so appending never writes into the caller's options.
+		options.TypeRequests = append(append([]TypeRequest(nil), base.TypeRequests...), request.Types...)
 	}
 	return options
 }

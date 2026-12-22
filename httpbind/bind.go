@@ -21,6 +21,20 @@ func Bind[T any](r *http.Request) (T, error) {
 	return out, nil
 }
 
+// MapBindError translates an error a generated binder returned into the error
+// Bind returns for it: a field-level codec failure becomes a 400 validation
+// problem naming the field, and an oversize body a 413. An error that is
+// already an *HTTPError passes through unchanged, and so does nil.
+//
+// Generated BindObject functions call it, so a binder that never saw a request
+// fails with the value Bind would have returned for the same JSON.
+func MapBindError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return mapJSONError(err)
+}
+
 func mapJSONError(err error) error {
 	je, ok := jsonbind.AsError(err)
 	if !ok {

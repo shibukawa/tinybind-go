@@ -293,6 +293,12 @@ type Options struct {
 	// package can compile. This phase type-checks, which is why the argument
 	// struct and the codecs are built here and the declaration is read there.
 	ServerActions []ServerAction `json:"-"`
+
+	// TypeRequests asks for codecs, binders and schemas for named types no
+	// call site names. GenerateRequest.Types is the per-run spelling, appended
+	// to these. Unlike ServerActions it is part of the generation fingerprint,
+	// because it changes generated output.
+	TypeRequests []TypeRequest `json:"typeRequests,omitempty"`
 }
 
 const (

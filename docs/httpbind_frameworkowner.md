@@ -158,6 +158,69 @@ codecs follow.
 See the [cachekeybind guide](cachekeybind.md) for what the marked struct looks
 like and what the emitted key contains.
 
+### When no call site names the type
+
+A framework that finds its operations itself — from a directory tree, say — has
+functions whose parameter and result types no `Parse[T]` or `WriteAPI[T]` ever
+names. Discovery has nothing to read, so the request names them instead:
+
+```go
+artifacts, err := generator.New(options).GenerateArtifacts(ctx, generator.GenerateRequest{
+	Dir:      directory,
+	Packages: set,
+	Types: []generator.TypeRequest{
+		{Name: "RetireInput", Want: generator.WantDecodeObject | generator.WantSchema | generator.WantFormBind},
+		{Name: "UserDetail", Want: generator.WantEncode | generator.WantSchema},
+	},
+})
+```
+
+Each name is an unqualified struct type declared in the package being generated.
+What each bit produces:
+
+| Want | Produces | Where |
+| --- | --- | --- |
+| `WantEncode` | `jsonbind.RegisterEncode` / `RegisterAppend` | binding artifact |
+| `WantDecode` | `jsonbind.RegisterDecode` | binding artifact |
+| `WantFormBind` | `httpbind.RegisterBind`, so `Bind[T]` and a page's `server-action` work | binding artifact |
+| `WantDecodeObject` | `func BindObject<Type>(data []byte) (<Type>, error)` | binding artifact |
+| `WantSchema` | `const <Type>Schema = "…"`, a JSON Schema 2020-12 document | `ArtifactTypeSchema` |
+
+The codec and binder bits feed the same usage a call site does, so a type
+reached both ways is generated once, into the binding artifact of the file that
+declares it, and its nested structs get the codecs they need without being
+registered themselves. `ObjectBindFuncName` and `SchemaConstName` spell the
+names, so a generated registry can call them before the artifacts exist.
+
+`BindObject<Type>` is the JSON arm of the type's request binder, run over an
+object the caller already parsed — a JSON-RPC `params.arguments`, for instance.
+It reads input and payload names, applies `default`, runs `check`, and fails
+with the value `httpbind.Bind[T]` returns for the same JSON body: a 400
+validation `*HTTPError` whose `Fields` name each failing field, or a 400 parse
+problem. A blank document binds as `{}`, so `required` still reports. A type
+with a path, query, header, cookie, method or file field is refused, because a
+JSON object carries none of them and a check on one would fail every call.
+`httpbind.MapBindError` is the translation it applies; the fasthttp runtime has
+the same function, and the fasthttp copy of the binders carries the same
+`BindObject<Type>`.
+
+The schema follows the OpenAPI component rules — `check` becomes `minimum`,
+`maxLength`, `format` and `required`, `enum` and `default` carry over, and doc
+comments become `description` on the type and on each field — and is then made
+standalone: nested structs move under `$defs`, a type that holds itself refers to
+`#`, a pointer becomes a `null` alternative rather than `nullable`, and a byte
+slice is `contentEncoding: base64` rather than `format: byte`. A type is
+described the way it travels. One asked for `WantDecodeObject` or `WantFormBind`
+is described by the names its binder reads; any other by the document its
+encoder writes. A type asked for in both directions has one constant, so if the
+two readings differ — a json tag renaming an input field, say — the request is
+refused rather than one of them silently winning.
+
+`Types` is read by `GenerateArtifacts` and `GenerateArtifactsWithRoutes`.
+`GeneratePackage` refuses it: it writes fixed output files and has none for a
+schema. `Options.TypeRequests` is the same list as a standing option, and it is
+part of the generation fingerprint.
+
 ### What it cannot see
 
 Discovery is static and package-local, and it says so rather than guessing:

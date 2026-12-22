@@ -350,6 +350,11 @@ const (
 	UsageCBORArrayDecode
 	UsageCBORMapEncode
 	UsageCBORMapDecode
+	// UsageBindObject emits BindObject<Type>, a binder from an already-parsed
+	// JSON object. No call site sets it; only a TypeRequest asks for it, which
+	// is why it stays out of UsageAll: GenerateAll would otherwise give every
+	// struct an exported function nobody named.
+	UsageBindObject
 	UsageAll = UsageBind | UsageWrite | UsageDecodeJSON | UsageEncodeJSON
 	// UsageJSONMethods is either published method, for a caller asking whether
 	// a type publishes any.
@@ -372,7 +377,7 @@ const (
 	// struct: the item, entity and cache-key codecs are written by their own
 	// passes over their own analyses, and none of them needs a field plan from
 	// this one.
-	usageEmittedByMapping = UsageAll | UsageScanRows | UsageJSONMethods
+	usageEmittedByMapping = UsageAll | UsageScanRows | UsageJSONMethods | UsageBindObject
 )
 
 // DiscoverySymbol identifies a generic function and the entry point it needs.
@@ -527,6 +532,9 @@ func analyzeLoadedPackage(load *packageLoad, opts Options) (*PackagePlan, error)
 				}
 			}
 		}
+	}
+	if err := applyTypeRequests(plan, opts.TypeRequests, discovered, unmappable); err != nil {
+		return nil, err
 	}
 	for name := range discovered {
 		plan.Discovered = append(plan.Discovered, name)
@@ -1093,7 +1101,7 @@ func propagateNestedUsage(plans []TypePlan) {
 		for i := range plans {
 			u := plans[i].Usage
 			var nested Usage
-			if u&(UsageBind|UsageDecodeJSON) != 0 {
+			if u&(UsageBind|UsageDecodeJSON|UsageBindObject) != 0 {
 				nested |= UsageDecodeJSON
 			}
 			if u&(UsageWrite|UsageEncodeJSON) != 0 {
