@@ -354,7 +354,7 @@ func canonEncoder(t valueType) string {
 }
 
 // canonRecordEncoder names the generated canonical encoder for a record.
-func canonRecordEncoder(name string) string { return "_tinybindCanon" + name }
+func canonRecordEncoder(name string) string { return "_tinybindCanon" + recordIdent(name) }
 
 // collectCanonRecords returns the records reachable from boundary component
 // parameters, in a stable order.

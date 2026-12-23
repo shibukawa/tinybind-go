@@ -556,7 +556,7 @@ TinyGo is a first-class target for generated binding code. The JSON runtime is
 kept independent of `net/http` so it can be used on js/wasm toolchains where
 TinyGo's standard-library HTTP path is unavailable.
 
-Verified with **TinyGo 0.42.0 + Go 1.27.x**.
+Requires **TinyGo 0.45.0 or newer + Go 1.27.x**.
 
 ```bash
 ./scripts/tinygo-check.sh
@@ -575,7 +575,7 @@ Verified with **TinyGo 0.42.0 + Go 1.27.x**.
 
 | Topic | Limitation |
 |-------|------------|
-| Toolchain | Project baseline is TinyGo 0.42.0 + Go 1.27.x |
+| Toolchain | Project baseline is TinyGo 0.45.0 or newer + Go 1.27.x |
 | js/wasm HTTP | Builds on the current baseline; the `net/http/roundtrip_js.go` compile failure seen on TinyGo 0.41.1 + Go 1.26.x is gone. `jsonbind` is still the smaller choice for WASM code that needs no HTTP |
 | Streaming | Prefer host `go test` for `WriteStream`; not fully TinyGo-matrixed |
 | ServeMux | `DefaultOptions` discovers both `net/http.ServeMux` and `tinygodriver/httpmux.ServeMux`; use `httpmux` for Go 1.22 method and wildcard routing under TinyGo |

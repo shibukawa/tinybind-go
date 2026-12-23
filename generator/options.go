@@ -230,6 +230,19 @@ type Options struct {
 	// reports what a template needs before this can be filled.
 	Messages              map[string]htmlbind.MessageSymbol
 	MessageContextBinding string
+	// TemplateLoadResolver answers the Go signature of the function each HTML
+	// template load calls. Nil type-checks the imported package with the go
+	// command run in the template directory.
+	//
+	// It is not part of the generation stamp, being a function, and the
+	// package it reads is outside the hashed directory: an edit to a load's
+	// callee alone regenerates only with -force, as any change in another
+	// package does.
+	TemplateLoadResolver htmlbind.LoadResolver `json:"-"`
+	// TemplateExternalsWithoutContext makes an HTML template external whose Go
+	// implementation takes a context.Context a generation error; see
+	// htmlbind.GenerateOptions.ExternalsWithoutContext.
+	TemplateExternalsWithoutContext bool
 	// ConversionCacheDir stores the outcome of each conversion, keyed by what
 	// the hook's CacheKey declared it depends on. An unchanged asset then costs
 	// a digest instead of an encode, and a source that once lost a size

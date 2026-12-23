@@ -24,7 +24,11 @@ type Wrapper struct {
 	declaresPublic  bool
 	privateSource   string
 	validate        func() error
-	render          func(*Renderer, Fragment) error
+	// preload runs the wrapper's template loads before the chain writes
+	// anything. A load never reads the unnamed slot, so the parameters bound
+	// here are complete enough for it even though children is still unset.
+	preload func(context.Context) error
+	render  func(*Renderer, Fragment) error
 	// sequence derives this component's static half, as it does on a Fragment.
 	sequence func() *Sequence
 }
@@ -58,6 +62,9 @@ func (plan *Plan[P]) BindWrapper(params P, setChildren func(*P, Fragment)) Wrapp
 			return plan.Exec(r, local)
 		},
 		sequence: plan.Sequence,
+	}
+	if plan.Preload != nil {
+		wrapper.preload = func(ctx context.Context) error { return plan.Preload(ctx, params) }
 	}
 	if plan.Check != nil {
 		// The children field is still unset here, and a check never reads it:
@@ -314,6 +321,9 @@ type pooledRenderer struct {
 var rendererPool = sync.Pool{New: func() any { return new(pooledRenderer) }}
 
 func (pr *pooledRenderer) render(w io.Writer, wrappers []Wrapper, leaf Fragment) error {
+	if chainLoads(wrappers, leaf) {
+		pr.opts.ctx = withLoadMemo(pr.opts.renderContext())
+	}
 	composed, head, err := assembleContext(pr.opts.renderContext(), nil, wrappers, leaf)
 	if err != nil {
 		return err
@@ -391,7 +401,11 @@ func renderStreaming(ctx context.Context, w io.Writer, wrappers []Wrapper, leaf 
 // false ends the sequence.
 func streamChain(ctx context.Context, w io.Writer, collect Collector, rendered func() bool, wrappers []Wrapper, leaf Fragment, options []Option) iter.Seq2[Content, error] {
 	return func(yield func(Content, error) bool) {
-		coordinator := newAsyncCoordinator(ctx, newRenderOptions(options))
+		renderCtx := ctx
+		if chainLoads(wrappers, leaf) {
+			renderCtx = withLoadMemo(ctx)
+		}
+		coordinator := newAsyncCoordinator(renderCtx, newRenderOptions(options))
 		defer coordinator.stop()
 		if collect != nil {
 			collect.Begin(coordinator.opts.validatorTag)
@@ -482,6 +496,11 @@ func assembleContext(ctx context.Context, collect Collector, wrappers []Wrapper,
 		if err := wrapper.Validate(); err != nil {
 			return nil, nil, err
 		}
+	}
+	// Every member's loads run here, together, for the reason the checks above
+	// do. The leaf's prologue below then reads its own back from the memo.
+	if err := preloadChain(ctx, wrappers, leaf); err != nil {
+		return nil, nil, err
 	}
 	// The leaf's leading value bindings run here, for the same reason the checks
 	// above do: a loader that fails while nothing is written can still answer

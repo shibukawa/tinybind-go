@@ -3,6 +3,8 @@ package htmlbind
 import (
 	"fmt"
 	"strings"
+
+	"github.com/shibukawa/tinybind-go/templates/internal/syntax"
 )
 
 // ServerActionAttr is the reserved attribute naming a Go handler instead of a
@@ -42,16 +44,146 @@ func serverActionName(node *ElementNode) (string, bool) {
 	return "", false
 }
 
+// ActionNameMode decides what a server-action value may name.
+type ActionNameMode uint8
+
+const (
+	// ActionNamesGo accepts an exported Go identifier, resolved through
+	// ServerActions first and ServerActionResolver second. It is the default.
+	ActionNamesGo ActionNameMode = iota
+	// ActionNamesResolved also accepts an operation ID: a name of letters,
+	// digits, underscores, hyphens, and dots, at most 128 bytes long, that is
+	// not an exported Go identifier, such as users.retire. An operation ID is
+	// resolved only through ServerActionResolver, and a native submit carries
+	// it verbatim as the selector, so the framework that owns the resolver also
+	// owns the dispatch.
+	ActionNamesResolved
+)
+
+// maxOperationID is the longest operation ID accepted, which is the limit MCP
+// puts on a tool name.
+const maxOperationID = 128
+
+// isOperationID reports the shape of an operation ID.
+func isOperationID(name string) bool {
+	if name == "" || len(name) > maxOperationID {
+		return false
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isOperation reports whether a server-action value names an operation rather
+// than a Go handler.
+func (c *compiler) isOperation(name string) bool {
+	return c.actionNames == ActionNamesResolved && !isExportedGoIdent(name) && isOperationID(name)
+}
+
+// actionSelectorFor is the selector a native submit carries for a name: the
+// operation ID itself, or the one the caller supplied for a Go handler.
+func (c *compiler) actionSelectorFor(name string) string {
+	if c.isOperation(name) {
+		return name
+	}
+	return c.actionSelectors[name]
+}
+
 // ActionRef is one server-action reference found in a template.
 type ActionRef struct {
 	// Component is the declaration the reference appears in.
 	Component string
-	// Handler is the Go function name the attribute named.
+	// Handler is the Go function name the attribute named, or the operation ID
+	// when Operation is set.
 	Handler string
+	// Operation marks a reference naming an operation ID rather than a Go
+	// handler, which only [ActionNamesResolved] accepts.
+	Operation bool
 	// Element is the element carrying the attribute, such as form or button.
 	Element string
 	// Pos is the attribute position, for a diagnostic that can quote the source.
 	Pos Position
+	// Fields are the named controls inside a form carrying the attribute, in
+	// source order. They are reported so a framework can check a form against
+	// what its handler takes; this module checks nothing about them.
+	Fields []FormField
+	// FieldsIncomplete marks a form whose controls cannot all be read here: it
+	// calls a component, renders a slot, or names a control with an expression.
+	// Fields is then what could be read, and a check that a required input is
+	// present has to allow for the rest.
+	FieldsIncomplete bool
+}
+
+// FormField is one named control inside a server-action form.
+type FormField struct {
+	// Name is the control's static name attribute.
+	Name string
+	// Element is input, select, textarea, or button.
+	Element string
+	// Type is the static type attribute as written, empty when absent.
+	Type string
+	// Required reports the required attribute.
+	Required bool
+	// Conditional marks a control inside an if, for, or await block, which a
+	// submit may not carry.
+	Conditional bool
+	Pos         Position
+}
+
+// formControls are the elements whose name a submit carries.
+var formControls = map[string]bool{"input": true, "select": true, "textarea": true, "button": true}
+
+// collectFormFields reads the named controls of one form body.
+func collectFormFields(nodes []Node) ([]FormField, bool) {
+	var fields []FormField
+	incomplete := false
+	var walk func(nodes []Node, conditional bool)
+	walk = func(nodes []Node, conditional bool) {
+		for _, node := range nodes {
+			switch node := node.(type) {
+			case *ElementNode:
+				if formControls[node.Name] {
+					for _, attribute := range node.Attributes {
+						if attribute.Name != "name" {
+							continue
+						}
+						name, static := staticAttributeText(attribute)
+						if !static {
+							incomplete = true
+							break
+						}
+						field := FormField{Name: name, Element: node.Name, Required: hasAttribute(node, "required"),
+							Conditional: conditional, Pos: node.Pos}
+						if value, dynamic := staticAttribute(node, "type"); !dynamic {
+							field.Type = value
+						}
+						fields = append(fields, field)
+					}
+				}
+				walk(node.Children, conditional)
+			case *ComponentNode, *SlotNode:
+				incomplete = true
+			case *syntax.IfNode:
+				walk(node.Then, true)
+				walk(node.Else, true)
+			case *syntax.ForNode:
+				walk(node.Body, true)
+			case *syntax.ValNode:
+				walk(node.Body, conditional)
+			case *syntax.AwaitNode:
+				walk(node.Primary, true)
+				walk(node.Fallback, true)
+				walk(node.Recover, true)
+			}
+		}
+	}
+	walk(nodes, false)
+	return fields, incomplete
 }
 
 // ActionRefs parses and analyzes a template module and returns every
@@ -75,6 +207,7 @@ func ActionRefs(filename string, source []byte, options ...AnalysisOption) ([]Ac
 	}
 	compiler := newCompiler(filename, string(source), module, true)
 	compiler.bindings = bindings
+	compiler.applyAnalysisInputs(options)
 	if err := compiler.analyze(); err != nil {
 		return nil, err
 	}
@@ -94,7 +227,12 @@ func (c *compiler) analyzeServerAction(element string, attribute Attribute, sibl
 		return c.error(attribute.Pos, ServerActionAttr+
 			" must be a literal function name; a computed value cannot be resolved at generation")
 	}
-	if !isExportedGoIdent(name) {
+	operation := c.isOperation(name)
+	if !isExportedGoIdent(name) && !operation {
+		if c.actionNames == ActionNamesResolved {
+			return c.error(attribute.Pos, ServerActionAttr+" value "+quoteName(name)+
+				" must be an exported Go function name or an operation ID of letters, digits, '_', '-' and '.', at most 128 bytes")
+		}
 		return c.error(attribute.Pos, ServerActionAttr+" value "+quoteName(name)+
 			" must be an exported Go function name")
 	}
@@ -127,10 +265,21 @@ func (c *compiler) analyzeServerAction(element string, attribute Attribute, sibl
 	c.actions = append(c.actions, ActionRef{
 		Component: component,
 		Handler:   name,
+		Operation: operation,
 		Element:   element,
 		Pos:       attribute.Pos,
 	})
 	return nil
+}
+
+// attachFormFields records the controls of the form whose server-action was
+// just analyzed.
+func (c *compiler) attachFormFields(node *ElementNode) {
+	if node.Name != "form" || len(c.actions) == 0 {
+		return
+	}
+	ref := &c.actions[len(c.actions)-1]
+	ref.Fields, ref.FieldsIncomplete = collectFormFields(node.Children)
 }
 
 // ReservedPageFunc is the Go entry point name a route package gives its own

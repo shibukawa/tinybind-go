@@ -672,6 +672,75 @@ out, err := htmlbind.Generate("page.tb.html", source, htmlbind.GenerateOptions{
 ハンドラが公開されるか —— それらの導出は
 [httpbind_discovered_router.ja.md](httpbind_discovered_router.ja.md) にある。
 
+### load の署名を渡す
+
+テンプレートの `load` は別の Go パッケージの関数を呼びますが、このモジュールは Go を
+読まないので、生成時に署名を問い合わせます。
+
+```go
+out, err := htmlbind.GenerateModule("page.tb.html", source, htmlbind.GenerateOptions{
+	Package:      "id_",
+	LoadResolver: func(importPath, function string) (htmlbind.LoadFunc, error) { ... },
+})
+```
+
+`LoadFunc` は `In` と `Out` を構造で表します。テンプレートが読める種類の `GoType` と、
+どちらかが到達するすべての名前付き struct の表 `Structs` です。コンパイラは呼び出し、
+引数、フィールドの読み取りをすべてこれに照らして型検査します。解析用のエントリポイントは
+同じ resolver を `htmlbind.WithAnalysisLoads` で受け取ります。load を宣言しないテンプレート
+では呼ばれません。
+
+`routetree.GenerateTree` とパッケージ用ジェネレータは既定の resolver を持ち、import された
+パッケージをルートのディレクトリで go コマンドを使って型検査します。生成コードをビルド
+するときに行われることと同じです。パッケージをすでに持っているなら
+`routetree.GenerateOptions.LoadResolver` を設定してください。`htmlbind.LoadRefs` は何も
+解決せずに、テンプレートが何を load するかを返します。
+
+実行時、load の失敗は何かを書く前に `*htmlbind.LoadError` として返ります。leaf でも
+チェーンのどのレイアウトでも同じで、描画エントリはアセンブリ中にすべてのメンバーの load を
+まとめて実行します。呼び出し先のエラーを unwrap するので、ルートのエラーライター ——
+`WriteError`、あるいは `Symbols` で差し替えたもの —— がフックです。not found の番兵を
+`errors.Is` で対応付ければ済みます。
+
+### ハンドラの代わりにオペレーションを指す
+
+`GenerateOptions.ServerActionNames = htmlbind.ActionNamesResolved` にすると、
+`server-action` はオペレーション ID も指せます。英数字、`_`、`-`、`.` からなる 128 バイト
+以下で、公開 Go 識別子ではない名前です。
+
+```html
+<form server-action="users.retire">
+```
+
+オペレーションは `ServerActionResolver` だけで解決します。map と refusal は Go ハンドラの
+ためのもので、ハンドラの規則はそのままです。ネイティブ送信が運ぶセレクタはオペレーション
+ID そのものなので、フォームは resolver が返した URL へ POST します。ページ自身のパスを
+返せば、自分への POST、PRG、CSRF フィールドは変わらず動き、ディスパッチャは
+`users.retire` を読み戻します。
+
+`ActionRef.Operation` はそうした参照を示し、`ActionRef.Fields` はフォームの名前付き
+コントロール —— `input`、`select`、`textarea`、`button` —— を、`type`、`required`、
+条件ブロックの中にあるかどうかとともに列挙します。`FieldsIncomplete` は、このモジュールが
+中を見られないもの(component、slot、計算された name)もフォームが描画することを示します。
+それらのフィールドをオペレーションの入力スキーマと照合するのは実装側の仕事です。
+
+### ページが何を読むかを報告する
+
+`routetree.Result.Routes` は、コンパイルしたテンプレートから `Capabilities` を埋めた各
+ルートを持ちます(レイアウトが先)。load(`Loads`、それぞれ import パスと関数名付き)、
+フォームが POST するオペレーション ID(`Actions`)、そのフォームとフィールド(`Forms`)です。
+無効化、エージェントのツール一覧、リソースの JSON への `<link rel="alternate">` はここから
+組み立てます。
+
+### データ読み込みを external から締め出す
+
+`GenerateOptions.ExternalsWithoutContext`(routetree にも同名のオプションがあります)は、
+Go 実装が `context.Context` を受け取る external を、その宣言の位置で生成エラーにします。
+ページが `load` を通してのみデータを読むフレームワークはこれを設定します。context を受け取る
+external は、そうでなければ読み込みがその規則をすり抜ける経路だからです。整形用の
+ヘルパーは context を必要としないので影響を受けません。どの external が context を受け取る
+かは `ContextExternals` が決めます。
+
 ## 実装者が自分でやること
 
 以下はすべて、モジュールが用意した仕組みと、モジュールが持たない方針の組です。どれ

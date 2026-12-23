@@ -179,6 +179,12 @@ func (p *moduleParser) parse() (*Module, error) {
 				return nil, err
 			}
 			module.Declarations = append(module.Declarations, decl)
+		case "load":
+			decl, err := p.parseLoadDecl(start)
+			if err != nil {
+				return nil, err
+			}
+			module.Declarations = append(module.Declarations, decl)
 		case "external":
 			decl, err := p.parseExternalDecl(start)
 			if err != nil {
@@ -384,6 +390,131 @@ func (p *moduleParser) parseExternalDecl(start int) (*ExternalDecl, error) {
 	}
 	p.optionalSemicolon()
 	return &ExternalDecl{Kind: "template:external", Pos: positionAt(p.source, start), Name: name, Async: async, Live: live, Parameters: params, Result: result}, nil
+}
+
+// parseLoadDecl reads `load name = alias.Func(field: expr, ...)`.
+//
+// Arguments are named rather than positional because each one sets a field of
+// the callee's input struct, and a struct literal is keyed: a positional list
+// would make the template depend on the order fields happen to be declared in.
+func (p *moduleParser) parseLoadDecl(start int) (*LoadDecl, error) {
+	nameStart := p.pos
+	name, err := p.identifier()
+	if err != nil {
+		return nil, err
+	}
+	if err := requireLowerCamel(name); err != nil {
+		return nil, p.errAt(nameStart, "load name "+err.Error())
+	}
+	if err := p.expect('='); err != nil {
+		return nil, err
+	}
+	p.skipSpaceAndComments()
+	callStart := p.pos
+	callee, err := p.qualifiedName()
+	if err != nil {
+		return nil, err
+	}
+	pkg, function, qualified := strings.Cut(callee, ".")
+	if !qualified || strings.Contains(function, ".") {
+		return nil, p.errAt(callStart, "load "+name+" must call a function of an imported package, written alias.Function; "+
+			"a function of this package is an external instead")
+	}
+	if !startsUpper(function) {
+		return nil, p.errAt(callStart, "load "+name+" calls "+callee+", which is not exported")
+	}
+	decl := &LoadDecl{Kind: "template:load", Pos: positionAt(p.source, start), Name: name,
+		Package: pkg, Function: function, CallPos: positionAt(p.source, callStart)}
+	if err := p.expect('('); err != nil {
+		return nil, err
+	}
+	if p.accept(')') {
+		p.optionalSemicolon()
+		return decl, nil
+	}
+	seen := map[string]bool{}
+	for {
+		p.skipSpaceAndComments()
+		argStart := p.pos
+		// A trailing comma before the parenthesis is allowed, as in a Go call.
+		if len(decl.Args) > 0 && p.accept(')') {
+			break
+		}
+		field, err := p.identifier()
+		if err != nil {
+			return nil, p.errAt(argStart, "load arguments are named, as in "+callee+"(id: id)")
+		}
+		if err := p.expect(':'); err != nil {
+			return nil, p.errAt(argStart, "load arguments are named, as in "+callee+"(id: id)")
+		}
+		if seen[field] {
+			return nil, p.errAt(argStart, "load "+name+" sets "+field+" twice")
+		}
+		seen[field] = true
+		p.skipSpaceAndComments()
+		valueStart := p.pos
+		end, err := p.argumentEnd()
+		if err != nil {
+			return nil, err
+		}
+		text := strings.TrimRight(p.source[valueStart:end], " \t\r\n")
+		if text == "" {
+			return nil, p.errAt(valueStart, "load argument "+field+" needs a value")
+		}
+		value, err := ParseExpressionAt(p.filename, text, valueStart, positionAt(p.source, valueStart))
+		if err != nil {
+			return nil, err
+		}
+		decl.Args = append(decl.Args, LoadArg{Pos: positionAt(p.source, argStart), Name: field, Value: value})
+		p.pos = end
+		if p.accept(')') {
+			break
+		}
+		if err := p.expect(','); err != nil {
+			return nil, err
+		}
+	}
+	p.optionalSemicolon()
+	return decl, nil
+}
+
+// argumentEnd finds the offset of the comma or closing parenthesis that ends
+// the expression starting at the current position, skipping anything nested in
+// brackets or quotes.
+func (p *moduleParser) argumentEnd() (int, error) {
+	depth := 0
+	quote := byte(0)
+	for i := p.pos; i < len(p.source); i++ {
+		c := p.source[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"':
+			quote = c
+		case '(', '[':
+			depth++
+		case ']':
+			depth--
+		case ')':
+			if depth == 0 {
+				return i, nil
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				return i, nil
+			}
+		}
+	}
+	return 0, p.errAt(p.pos, "unterminated load argument list")
 }
 
 func (p *moduleParser) parseTemplateDecl(root RootDeclaration, exported bool, start int, annotations []Annotation) (*TemplateDecl, error) {

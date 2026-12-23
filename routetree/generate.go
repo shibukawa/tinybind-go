@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/shibukawa/tinybind-go/internal/externalscan"
+	"github.com/shibukawa/tinybind-go/internal/loadscan"
 	"github.com/shibukawa/tinybind-go/templates/htmlbind"
 )
 
@@ -74,6 +75,9 @@ type Result struct {
 	// that URL resolves. A page declaring a script block whose asset is dropped
 	// leaves a reference to a file that answers 404.
 	Assets []htmlbind.Asset
+	// Routes are the discovered routes in tree order, each with its
+	// Capabilities filled in from the compiled templates.
+	Routes []Route
 	// Actions is every server function the tree discovered, raw and typed
 	// alike, in the order the registry registers them.
 	//
@@ -139,6 +143,46 @@ type GenerateOptions struct {
 	ImplicitBindings      []htmlbind.ImplicitBinding
 	Messages              map[string]htmlbind.MessageSymbol
 	MessageContextBinding string
+	// LoadResolver answers the Go signature of the function each template load
+	// calls. Nil type-checks the imported package with the go command run in
+	// the route root, which is what building the generated code would do; a
+	// framework that already holds the packages supplies its own.
+	LoadResolver htmlbind.LoadResolver
+	// ExternalsWithoutContext is [htmlbind.GenerateOptions.ExternalsWithoutContext]
+	// for every template of the tree: an external whose Go implementation takes
+	// a context.Context fails generation.
+	ExternalsWithoutContext bool
+	// ServerActionNames is [htmlbind.GenerateOptions.ServerActionNames] for every
+	// template of the tree. With [htmlbind.ActionNamesResolved] a server-action
+	// may name an operation ID, which ActionResolver alone answers.
+	ServerActionNames htmlbind.ActionNameMode
+}
+
+// PageCapabilities is what one page route's templates read and post to, the
+// page and every layout above it together.
+type PageCapabilities struct {
+	// Loads are the loads the route's templates declare, layouts first and
+	// outermost first, then the page.
+	Loads []LoadRef
+	// Actions are the operation IDs the route's templates name in
+	// server-action, deduplicated, in the same order. A Go handler name is not
+	// one; those are reported in [Result.Actions].
+	Actions []string
+	// Forms are the server-action references naming an operation, with the
+	// controls each form carries, so a framework can check a form against the
+	// operation's input.
+	Forms []htmlbind.ActionRef
+}
+
+// LoadRef is one load a route's template declares.
+type LoadRef struct {
+	// Name is the binding the template reads.
+	Name string
+	// ImportPath and Function name the callee.
+	ImportPath string
+	Function   string
+	// Template is the absolute path of the template declaring it.
+	Template string
 }
 
 // Generate discovers the tree and emits its Go files, discarding the public
@@ -181,6 +225,17 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 	if err := ValidateActionPrefix(emitter.ActionPrefix, tree); err != nil {
 		return Result{}, err
 	}
+	if options.LoadResolver == nil {
+		options.LoadResolver = loadscan.New(tree.Root).Resolve
+	}
+	analysisOptions := []htmlbind.AnalysisOption{
+		htmlbind.WithAnalysisBindings(options.ImplicitBindings),
+		htmlbind.WithAnalysisLoads(options.LoadResolver),
+		htmlbind.WithAnalysisActionNames(options.ServerActionNames),
+	}
+	// What each compiled template reads and posts to, keyed by its path, so a
+	// route can union its layouts' with its page's.
+	capabilities := map[string]PageCapabilities{}
 
 	var out []Generated
 	var assets []htmlbind.Asset
@@ -206,10 +261,23 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 			assets = append(assets, asset)
 		}
 		for _, ref := range compiled.ActionRefs {
-			if ref.Element == "form" {
+			if ref.Element == "form" && !ref.Operation {
 				nativeForm[relDir+"\x00"+ref.Handler] = true
 			}
 		}
+	}
+	record := func(path string, compiled htmlbind.Result) {
+		var found PageCapabilities
+		for _, load := range compiled.Loads {
+			found.Loads = append(found.Loads, LoadRef{Name: load.Name, ImportPath: load.ImportPath, Function: load.Function, Template: path})
+		}
+		for _, ref := range compiled.ActionRefs {
+			if ref.Operation {
+				found.Actions = append(found.Actions, ref.Handler)
+				found.Forms = append(found.Forms, ref)
+			}
+		}
+		capabilities[path] = found
 	}
 
 	// Layout templates are compiled once per directory, and their signatures
@@ -244,7 +312,7 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 				continue
 			}
 			seenLayout[layout.RelDir] = true
-			signature, err := LayoutComponent(layout.File, htmlbind.WithAnalysisBindings(options.ImplicitBindings))
+			signature, err := LayoutComponent(layout.File, analysisOptions...)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -257,11 +325,12 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 				continue
 			}
 			collect(layout.RelDir, compiled)
+			record(layout.File, compiled)
 			out = append(out, Generated{Path: componentPath(layout.File, componentSuffix), Source: compiled.GoSource})
 		}
 		discoverActions(route.Dir, route.RelDir, route.Package, route.ImportPath)
 
-		analysis, err := AnalyzeWith(route, emitter.handlerShape(), htmlbind.WithAnalysisBindings(options.ImplicitBindings))
+		analysis, err := AnalyzeWith(route, emitter.handlerShape(), analysisOptions...)
 		if err != nil {
 			errs = append(errs, err)
 			// A failed analysis still contributes a placeholder, so route and
@@ -278,6 +347,7 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 				errs = append(errs, err)
 			} else {
 				collect(route.RelDir, compiled)
+				record(route.PageFile, compiled)
 				out = append(out, Generated{Path: pagePath, Source: compiled.GoSource})
 			}
 		}
@@ -305,7 +375,35 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 		return Result{}, err
 	}
 	out = append(out, Generated{Path: filepath.Join(tree.Root, registryOut), Source: registry, Registry: true})
-	return Result{Files: out, Assets: assets, Actions: allActions}, nil
+	routes := make([]Route, len(tree.Routes))
+	for i, route := range tree.Routes {
+		route.Capabilities = routeCapabilities(route, capabilities)
+		routes[i] = route
+	}
+	return Result{Files: out, Assets: assets, Routes: routes, Actions: allActions}, nil
+}
+
+// routeCapabilities unions what a route's layouts and page read and post to.
+func routeCapabilities(route Route, byTemplate map[string]PageCapabilities) PageCapabilities {
+	var out PageCapabilities
+	seenAction := map[string]bool{}
+	templates := make([]string, 0, len(route.Layouts)+1)
+	for _, layout := range route.Layouts {
+		templates = append(templates, layout.File)
+	}
+	templates = append(templates, route.PageFile)
+	for _, path := range templates {
+		found := byTemplate[path]
+		out.Loads = append(out.Loads, found.Loads...)
+		out.Forms = append(out.Forms, found.Forms...)
+		for _, action := range found.Actions {
+			if !seenAction[action] {
+				seenAction[action] = true
+				out.Actions = append(out.Actions, action)
+			}
+		}
+	}
+	return out
 }
 
 // Write writes generated files to disk, creating directories as needed.
@@ -365,7 +463,8 @@ func compileTemplate(path, pkg string, emitter *Emitter, actions []Action, optio
 		// The blocks are reported before the compile that consumes the answers,
 		// which is why this parses once more. Only a tree configuring a resolver
 		// pays it.
-		scripts, err := htmlbind.ComponentScripts(path, source, htmlbind.WithAnalysisBindings(options.ImplicitBindings))
+		scripts, err := htmlbind.ComponentScripts(path, source, htmlbind.WithAnalysisBindings(options.ImplicitBindings),
+			htmlbind.WithAnalysisLoads(options.LoadResolver), htmlbind.WithAnalysisActionNames(options.ServerActionNames))
 		if err != nil {
 			return htmlbind.Result{}, err
 		}
@@ -390,6 +489,9 @@ func compileTemplate(path, pkg string, emitter *Emitter, actions []Action, optio
 		ServerActionAttr:          emitter.ActionAttr,
 		ContextExternals:          signatures.Context,
 		ErrorExternals:            signatures.Error,
+		ExternalsWithoutContext:   options.ExternalsWithoutContext,
+		LoadResolver:              options.LoadResolver,
+		ServerActionNames:         options.ServerActionNames,
 		DataAttributePrefix:       options.DataAttributePrefix,
 		PublicURLBase:             options.PublicURLBase,
 		ImplicitBindings:          options.ImplicitBindings,

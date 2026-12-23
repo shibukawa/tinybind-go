@@ -132,6 +132,10 @@ func (c *compiler) analyze() error {
 				}
 				c.enumMembers[member.Name] = valueType{kind: kindEnum, name: d.Name}
 			}
+		case *syntax.LoadDecl:
+			// A load is a page reading a resource before it renders. A query has
+			// no render to run it before, so the declaration has no meaning here.
+			return c.error(d.Pos, "load is an HTML template declaration; a SQL template cannot declare one")
 		}
 	}
 	for _, declaration := range c.module.Declarations {

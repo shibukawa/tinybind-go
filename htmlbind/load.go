@@ -1,0 +1,151 @@
+package htmlbind
+
+import (
+	"context"
+	"sync"
+)
+
+// Loaded is the value of one template load together with its identity: the
+// callee and the argument values it was called with.
+//
+// The identity travels with the value because a component that receives a load
+// from its caller, rather than calling it, still has to key a cached rendering
+// on what that value stands for.
+type Loaded[T any] struct {
+	Value T
+	Key   string
+}
+
+// LoadError reports a template load whose callee failed. It is returned before
+// anything is written when the load belongs to a chain member, so a framework's
+// error writer can still choose the response: it unwraps to the callee's own
+// error, which is what errors.Is and errors.As see.
+type LoadError struct {
+	// Name is the binding the template declared, such as user.
+	Name string
+	// Callee is the function the load called, qualified by its import path.
+	Callee string
+	Err    error
+}
+
+func (e *LoadError) Error() string {
+	return "htmlbind: load " + e.Name + " (" + e.Callee + "): " + e.Err.Error()
+}
+
+func (e *LoadError) Unwrap() error { return e.Err }
+
+// Load runs one template load. Generated code calls it; an application does not.
+//
+// Within one render a load is called once per callee and argument values,
+// however many components read it and however many times the chain asks for it:
+// the render entry points install a memo that every later call with the same
+// identity reads. A call outside such a render runs the callee directly.
+//
+// A failure is memoized as well. It ends the render, so there is no second
+// caller to give a fresh attempt to.
+func Load[T any](ctx context.Context, name, callee, key string, call func(context.Context) (T, error)) (Loaded[T], error) {
+	identity := callee + "\x00" + key
+	memo, _ := ctx.Value(loadMemoKey{}).(*loadMemo)
+	if memo == nil {
+		value, err := call(ctx)
+		if err != nil {
+			return Loaded[T]{}, &LoadError{Name: name, Callee: callee, Err: err}
+		}
+		return Loaded[T]{Value: value, Key: identity}, nil
+	}
+	memo.mu.Lock()
+	entry, started := memo.calls[identity]
+	if !started {
+		entry = &loadCall{done: make(chan struct{})}
+		memo.calls[identity] = entry
+	}
+	memo.mu.Unlock()
+	if !started {
+		func() {
+			// Closed whatever happens, so a callee that panics leaves no reader
+			// of the same identity waiting for a value that never arrives.
+			defer close(entry.done)
+			value, err := call(ctx)
+			if err != nil {
+				entry.err = &LoadError{Name: name, Callee: callee, Err: err}
+				return
+			}
+			entry.value = value
+		}()
+	} else {
+		select {
+		case <-entry.done:
+		case <-ctx.Done():
+			return Loaded[T]{}, ctx.Err()
+		}
+	}
+	if entry.err != nil {
+		return Loaded[T]{}, entry.err
+	}
+	value, _ := entry.value.(T)
+	return Loaded[T]{Value: value, Key: identity}, nil
+}
+
+type loadMemoKey struct{}
+
+// loadMemo is the per-render table of loads already started.
+type loadMemo struct {
+	mu    sync.Mutex
+	calls map[string]*loadCall
+}
+
+type loadCall struct {
+	done  chan struct{}
+	value any
+	err   error
+}
+
+// withLoadMemo returns ctx carrying a fresh memo, unless it already carries one:
+// a render nested inside another shares its caller's.
+func withLoadMemo(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(loadMemoKey{}).(*loadMemo); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, loadMemoKey{}, &loadMemo{calls: map[string]*loadCall{}})
+}
+
+// chainLoads reports whether any member of a chain declares loads. Only such a
+// chain pays for the memo, so a project declaring none renders exactly as it
+// did before.
+func chainLoads(wrappers []Wrapper, leaf Fragment) bool {
+	if leaf.preload != nil {
+		return true
+	}
+	for _, wrapper := range wrappers {
+		if wrapper.preload != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// preloadChain runs every chain member's loads together, before anything is
+// written. A layout's loads would otherwise run when the layout renders, which
+// is after the document shell above it has written its first bytes, and a
+// failure there could no longer choose the response.
+//
+// Each member's loads land in the render's memo, so the render that follows
+// reads them instead of calling again.
+func preloadChain(ctx context.Context, wrappers []Wrapper, leaf Fragment) error {
+	var tasks []func() error
+	if leaf.preload != nil {
+		tasks = append(tasks, func() error { return leaf.preload(ctx) })
+	}
+	for _, wrapper := range wrappers {
+		if wrapper.preload != nil {
+			tasks = append(tasks, func() error { return wrapper.preload(ctx) })
+		}
+	}
+	switch len(tasks) {
+	case 0:
+		return nil
+	case 1:
+		return tasks[0]()
+	}
+	return Concurrent(ctx, tasks...)
+}

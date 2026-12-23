@@ -89,6 +89,35 @@ type ExternalDecl struct {
 
 func (*ExternalDecl) declarationNode() {}
 
+// LoadDecl is one module-level `load name = alias.Func(field: expr, ...)`: a
+// read of an exported Go function in an imported package, whose result every
+// component of the module may read by name.
+//
+// The parser learns the shape and nothing about the callee. Whether alias names
+// an import, whether the function exists, and what its fields are typed as are
+// questions for the format, which asks whoever can read Go.
+type LoadDecl struct {
+	Kind string   `json:"kind"`
+	Pos  Position `json:"pos"`
+	Name string   `json:"name"`
+	// Package is the import alias the callee is qualified with, and Function the
+	// exported function it names.
+	Package  string    `json:"package"`
+	Function string    `json:"function"`
+	CallPos  Position  `json:"callPos"`
+	Args     []LoadArg `json:"args,omitempty"`
+}
+
+func (*LoadDecl) declarationNode() {}
+
+// LoadArg is one named argument of a load: a field of the callee's input struct
+// and the expression it is set from.
+type LoadArg struct {
+	Pos   Position `json:"pos"`
+	Name  string   `json:"name"`
+	Value Expr     `json:"value"`
+}
+
 // Annotation is one `@name(key: "value")` line attached to the declaration
 // below it. The shared parser owns the grammar; each output format decides
 // which names it accepts, so an unknown name is a generation error rather than

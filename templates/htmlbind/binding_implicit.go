@@ -82,7 +82,33 @@ type BindingProvider struct {
 type AnalysisOption func(*analysisOptions)
 
 type analysisOptions struct {
-	bindings []ImplicitBinding
+	bindings    []ImplicitBinding
+	loads       LoadResolver
+	actionNames ActionNameMode
+}
+
+// WithAnalysisActionNames supplies the mode [GenerateOptions.ServerActionNames]
+// carries, so an analysis entry point accepts the server-action names
+// generation will.
+func WithAnalysisActionNames(mode ActionNameMode) AnalysisOption {
+	return func(o *analysisOptions) { o.actionNames = mode }
+}
+
+// WithAnalysisLoads supplies the resolver [GenerateOptions.LoadResolver]
+// carries, so an analysis entry point can type a template that declares loads.
+func WithAnalysisLoads(resolver LoadResolver) AnalysisOption {
+	return func(o *analysisOptions) { o.loads = resolver }
+}
+
+// applyAnalysisInputs hands an analysis compiler the generation inputs its
+// options carry beyond the binding table.
+func (c *compiler) applyAnalysisInputs(options []AnalysisOption) {
+	var resolved analysisOptions
+	for _, option := range options {
+		option(&resolved)
+	}
+	c.loadResolver = resolved.loads
+	c.actionNames = resolved.actionNames
 }
 
 // WithAnalysisBindings supplies the same list [GenerateOptions.ImplicitBindings]
@@ -244,11 +270,27 @@ func (c *compiler) refuseBindingShadow(name, kind string, pos Position) error {
 	if name == "" {
 		return nil
 	}
+	if err := c.refuseLoadShadow(name, kind, pos); err != nil {
+		return err
+	}
 	if _, declared := c.bindings.lookup(name); !declared {
 		return nil
 	}
 	return c.error(pos, kind+" "+name+" shadows the implicit binding "+name+
 		", which every template already has in scope")
+}
+
+// refuseLoadShadow reports a local name colliding with a load. Every binder is
+// covered, because a load is read by name and a shadowed one would silently
+// stop being what the author reads, the same reason refuseBindingShadow gives.
+func (c *compiler) refuseLoadShadow(name, kind string, pos Position) error {
+	if name == "" {
+		return nil
+	}
+	if _, load := c.loads[name]; !load {
+		return nil
+	}
+	return c.error(pos, kind+" "+name+" shadows the load "+name+", which every component of this module already has in scope")
 }
 
 // isPathSegmentRead reports whether an expression is a bare read of a declared
