@@ -253,6 +253,11 @@ func (m *modulePrinter) declaration(decl Declaration) error {
 		m.flushBefore(d.Pos)
 		m.separateFor(d.Pos)
 		m.externalDecl(d)
+	case *LoadDecl:
+		m.flushBefore(d.Pos)
+		m.separateFor(d.Pos)
+		m.p.Write(LoadString(d))
+		m.p.Line()
 	case *TemplateDecl:
 		root, ok := m.roots[d.Kind]
 		if !ok {
@@ -419,6 +424,20 @@ func (m *modulePrinter) externalDecl(d *ExternalDecl) {
 	}
 	m.p.Write(line)
 	m.p.Line()
+}
+
+// LoadString renders a load declaration the way the parser reads it back.
+func LoadString(d *LoadDecl) string {
+	var b strings.Builder
+	b.WriteString("load " + d.Name + " = " + d.Package + "." + d.Function + "(")
+	for i, arg := range d.Args {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(arg.Name + ": " + ExprString(arg.Value))
+	}
+	b.WriteString(")")
+	return b.String()
 }
 
 // declarationHeader renders the line a declaration body opens on.

@@ -128,6 +128,14 @@ type Plan[P any] struct {
 	//
 	// It is nil for a component with nothing to check, which is most of them.
 	Check func(P) error
+	// Preload runs this component's template loads and nothing else, so a chain
+	// can run every member's loads together before the first byte. Generation
+	// emits it for a component declaring loads and leaves it nil for every
+	// other, which is most of them.
+	//
+	// What it computes lands in the render's memo; the leading instruction of
+	// Ops reads it back rather than calling again.
+	Preload func(context.Context, P) error
 	// Ops is the instruction list executed in order.
 	Ops []Op[P]
 	// Cache is set for a component declared with the cache annotation. It is
@@ -289,6 +297,9 @@ type Fragment struct {
 	// It is nil for a fragment that is not a chain member, because only a chain
 	// member is assembled; such a fragment computes its bindings where they run.
 	prepare preparer
+	// preload runs the plan's template loads ahead of assembly. It is nil for a
+	// fragment whose plan declares none.
+	preload func(context.Context) error
 	render  renderer
 	// opensBoundary marks a fragment that opens its own boundary when it renders,
 	// which a chain member does. Without it a slot holding one would be recorded
@@ -335,6 +346,11 @@ func (plan *Plan[P]) Bind(params P) Fragment {
 	// is the wrong trade.
 	if plan.Cache == nil || plan.Cache.TTL <= 0 {
 		fragment.prepare = b
+		// Preloading a storing component would fetch on a hit for the same
+		// reason preparing one would, so it is skipped on the same terms.
+		if plan.Preload != nil {
+			fragment.preload = func(ctx context.Context) error { return plan.Preload(ctx, params) }
+		}
 	}
 	return foldSlots(fragment, plan.Slots, params)
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/shibukawa/tinybind-go/internal/externalscan"
 	"github.com/shibukawa/tinybind-go/internal/linedirective"
+	"github.com/shibukawa/tinybind-go/internal/loadscan"
 	"github.com/shibukawa/tinybind-go/templates/htmlbind"
 	templatesql "github.com/shibukawa/tinybind-go/templates/sqlbind"
 )
@@ -148,6 +149,7 @@ func (g *Generator) generateTemplateFiles(dir, outDir, outName string) (template
 	if err != nil {
 		return templateOutputs{}, err
 	}
+	loads := g.templateLoadResolver(dir)
 	cache := newConversionCache(g.Options.ConversionCacheDir)
 	hooks := runScopedHooks(g.Options.ReferenceHooks, cache)
 	g.prewarmConversions(files, hooks)
@@ -161,7 +163,7 @@ func (g *Generator) generateTemplateFiles(dir, outDir, outName string) (template
 		if err != nil {
 			return templateOutputs{}, err
 		}
-		code, compiled, err := g.generateTemplate(file, source, pkg, signatures, hooks)
+		code, compiled, err := g.generateTemplate(file, source, pkg, signatures, loads, hooks)
 		if err != nil {
 			return templateOutputs{}, err
 		}
@@ -355,7 +357,7 @@ func (g *Generator) templatePackageName(dir string, files []templateFile) (strin
 // generated API shape, returning the Go source and the static files extracted
 // from it. Diagnostics keep the discovered path, so custom input suffixes are
 // reported exactly as they exist on disk.
-func (g *Generator) generateTemplate(file templateFile, source []byte, pkg string, signatures externalscan.Signatures, hooks []htmlbind.ReferenceHook) ([]byte, htmlbind.Result, error) {
+func (g *Generator) generateTemplate(file templateFile, source []byte, pkg string, signatures externalscan.Signatures, loads htmlbind.LoadResolver, hooks []htmlbind.ReferenceHook) ([]byte, htmlbind.Result, error) {
 	if file.kind == htmlTemplate {
 		module, err := htmlbind.Parse(file.path, source)
 		if err != nil {
@@ -381,9 +383,11 @@ func (g *Generator) generateTemplate(file templateFile, source []byte, pkg strin
 			// Every seam an embedder supplies has to reach every path a
 			// template is compiled on, or the feature is absent on one of them
 			// with nothing to report it.
-			ImplicitBindings:      g.Options.ImplicitBindings,
-			Messages:              g.Options.Messages,
-			MessageContextBinding: g.Options.MessageContextBinding,
+			ImplicitBindings:        g.Options.ImplicitBindings,
+			Messages:                g.Options.Messages,
+			MessageContextBinding:   g.Options.MessageContextBinding,
+			LoadResolver:            loads,
+			ExternalsWithoutContext: g.Options.TemplateExternalsWithoutContext,
 		})
 		if err != nil {
 			return nil, htmlbind.Result{}, err
@@ -410,6 +414,16 @@ func (g *Generator) generateTemplate(file templateFile, source []byte, pkg strin
 	}
 	code, err := templatesql.Generate(file.path, source, options)
 	return code, htmlbind.Result{}, err
+}
+
+// templateLoadResolver returns the configured resolver, or one reading
+// packages as the go command run in dir would. One is built per directory, so a
+// package several of its templates load from is type-checked once.
+func (g *Generator) templateLoadResolver(dir string) htmlbind.LoadResolver {
+	if g.Options.TemplateLoadResolver != nil {
+		return g.Options.TemplateLoadResolver
+	}
+	return loadscan.New(dir).Resolve
 }
 
 // checkSQLDialect validates the configured dialect when the run discovers a SQL

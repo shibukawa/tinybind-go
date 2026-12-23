@@ -193,6 +193,12 @@ type componentInfo struct {
 	// builtins names the builtin elements this component writes, in source
 	// order, so emission can resolve each occurrence without re-walking.
 	builtins []string
+	// loadReads names the loads this component's own body reads, in first-read
+	// order, and loadReach the loads it needs at all: those plus the ones every
+	// component it calls needs and does not evaluate for itself, in declaration
+	// order.
+	loadReads []string
+	loadReach []string
 }
 
 type compiler struct {
@@ -295,6 +301,25 @@ type compiler struct {
 	// actions collects the server-action references the module makes, in source
 	// order, for the resolution pass described on ServerActionAttr.
 	actions []ActionRef
+	// actionNames mirrors GenerateOptions.ServerActionNames.
+	actionNames ActionNameMode
+
+	// loadResolver answers a load's callee signature, and loads holds every
+	// analyzed load by name, in loadOrder.
+	loadResolver LoadResolver
+	loads        map[string]*loadInfo
+	loadOrder    []string
+	// foreignRecords marks the records a load's types contributed, which are Go
+	// structs of another package rather than declarations of this one, and
+	// foreignImports the packages they need beyond the template's own imports.
+	foreignRecords   map[string]bool
+	foreignImports   map[string]string
+	foreignNeedsTime bool
+	foreignNeedsURL  bool
+	// hiddenFields says why a foreign struct field is not visible, keyed by
+	// record and field, so reading one names the reason rather than claiming it
+	// does not exist.
+	hiddenFields map[string]string
 }
 
 type CompileError struct {
@@ -320,6 +345,10 @@ func newCompiler(filename, source string, module *Module, collapseWhitespace boo
 		liveBoundaries:     map[*syntax.AwaitNode]bool{},
 		valPos:             map[string]Position{},
 		collapseWhitespace: collapseWhitespace,
+		loads:              map[string]*loadInfo{},
+		foreignRecords:     map[string]bool{},
+		foreignImports:     map[string]string{},
+		hiddenFields:       map[string]string{},
 	}
 }
 
@@ -343,6 +372,9 @@ func (c *compiler) analyze() error {
 				c.enumMembers[member.Name] = valueType{kind: kindEnum, name: declaration.Name}
 			}
 		}
+	}
+	if err := c.registerLoads(); err != nil {
+		return err
 	}
 	for _, declaration := range c.module.Declarations {
 		switch declaration := declaration.(type) {
@@ -426,6 +458,10 @@ func (c *compiler) analyze() error {
 					return c.error(parameter.Pos, "parameter "+parameter.Name+" shadows the implicit binding "+
 						parameter.Name+", which every template already has in scope")
 				}
+				if _, load := c.loads[parameter.Name]; load {
+					return c.error(parameter.Pos, "parameter "+parameter.Name+" shadows the load "+parameter.Name+
+						", which every component of this module already has in scope")
+				}
 				info.params[parameter.Name] = t
 			}
 			if err := c.applyAnnotations(info, declaration); err != nil {
@@ -441,6 +477,12 @@ func (c *compiler) analyze() error {
 		}
 		info := c.components[component.Name]
 		scope := copyScope(info.params)
+		// A load is a module declaration, so its name is in every component's
+		// scope; what reads it decides who evaluates it, after every body is
+		// known.
+		for name, load := range c.loads {
+			scope[name] = load.result
+		}
 		body, ok := component.Body.([]syntax.Node)
 		if !ok {
 			return c.error(component.Pos, "invalid HTML component body")
@@ -478,6 +520,9 @@ func (c *compiler) analyze() error {
 			return err
 		}
 		c.current = nil
+	}
+	if err := c.resolveLoadReach(); err != nil {
+		return err
 	}
 	if err := c.validateComponentParameters(); err != nil {
 		return err
@@ -983,6 +1028,7 @@ func (c *compiler) analyzeNodes(nodes []syntax.Node, scope map[string]valueType)
 					if err := c.analyzeServerAction(node.Name, attribute, node.Attributes); err != nil {
 						return err
 					}
+					c.attachFormFields(node)
 					continue
 				}
 				// The on- namespace is reserved only inside a component that
@@ -1509,6 +1555,9 @@ func (c *compiler) analyzeAwait(node *syntax.AwaitNode, scope map[string]valueTy
 		if binding.Name == "outer" {
 			return c.error(binding.Pos, "await binding cannot be named outer; the generated scope reserves that name")
 		}
+		if err := c.refuseLoadShadow(binding.Name, "await binding", binding.Pos); err != nil {
+			return err
+		}
 		call, isCall := binding.Call.(*CallExpr)
 		if !isCall {
 			// The other source is a value the caller already started, read
@@ -1573,6 +1622,9 @@ func (c *compiler) analyzeAwait(node *syntax.AwaitNode, scope map[string]valueTy
 	}
 	c.slotUsed = copyUsage(before)
 	if node.HasRecover {
+		if err := c.refuseLoadShadow(node.ErrorName, "recover binding", node.Pos); err != nil {
+			return err
+		}
 		recoverScope := copyScope(scope)
 		if node.ErrorName != "" {
 			recoverScope[node.ErrorName] = valueType{kind: kindError}
@@ -1896,6 +1948,11 @@ func (c *compiler) infer(expr Expr, scope map[string]valueType) (valueType, erro
 				err = c.error(expr.Pos, expr.Name+" is read before its val binding; a binding's name is visible from the directive onward")
 				break
 			}
+			// No binder may take a load's name, so a name in scope that is a
+			// load is the load.
+			if _, load := c.loads[expr.Name]; load {
+				c.recordLoadRead(expr.Name)
+			}
 			result = t
 		} else if t, ok := c.enumMembers[expr.Name]; ok {
 			result = t
@@ -1953,7 +2010,9 @@ func (c *compiler) infer(expr Expr, scope map[string]valueType) (valueType, erro
 				err = c.error(expr.Pos, "member access requires a record")
 			} else {
 				field, ok := findField(c.records[object.name], expr.Member)
-				if !ok {
+				if reason, hidden := c.hiddenFields[object.name+"."+expr.Member]; !ok && hidden {
+					err = c.error(expr.Pos, "field "+expr.Member+" of "+object.name+" cannot be read from a template: "+reason)
+				} else if !ok {
 					err = c.error(expr.Pos, "unknown field "+expr.Member+" on "+object.name)
 				} else {
 					result, err = c.resolveType(field.Type)

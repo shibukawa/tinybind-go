@@ -51,6 +51,7 @@ func ComponentScripts(filename string, source []byte, options ...AnalysisOption)
 	}
 	compiler := newCompiler(filename, string(source), module, true)
 	compiler.bindings = bindings
+	compiler.applyAnalysisInputs(options)
 	if err := compiler.analyze(); err != nil {
 		return nil, err
 	}

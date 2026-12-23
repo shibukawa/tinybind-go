@@ -311,6 +311,7 @@ func (g *Generator) templateArtifacts(dir string) ([]Artifact, error) {
 	if err != nil {
 		return nil, err
 	}
+	loads := g.templateLoadResolver(dir)
 	cache := newConversionCache(g.Options.ConversionCacheDir)
 	hooks := runScopedHooks(g.Options.ReferenceHooks, cache)
 	g.prewarmConversions(files, hooks)
@@ -322,7 +323,7 @@ func (g *Generator) templateArtifacts(dir string) ([]Artifact, error) {
 		if err != nil {
 			return nil, err
 		}
-		code, compiled, err := g.generateTemplate(file, source, pkg, signatures, hooks)
+		code, compiled, err := g.generateTemplate(file, source, pkg, signatures, loads, hooks)
 		if err != nil {
 			return nil, err
 		}

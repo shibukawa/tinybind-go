@@ -45,6 +45,20 @@ type GenerateOptions struct {
 	// Discovered the same way as ContextExternals, from the package's Go
 	// sources, so the template declaration is unchanged either way.
 	ErrorExternals map[string]bool
+	// ExternalsWithoutContext makes an external whose Go implementation takes a
+	// context.Context a generation error, reported at its declaration. A live
+	// external always takes one, so it is refused too.
+	//
+	// It is for a framework in which a page reads data only through load, so
+	// that everything a person can see is also readable through whatever else
+	// serves those loads. An external that takes the request's context is how
+	// data loading gets around that; a formatting helper has no use for one and
+	// is unaffected. ContextExternals is what decides which externals take one.
+	ExternalsWithoutContext bool
+	// LoadResolver answers the Go signature of the function each load calls.
+	// A template declaring a load needs one; a template declaring none never
+	// calls it. See [LoadResolver].
+	LoadResolver LoadResolver
 	// ImplicitBindings are the names the embedder puts in every template's
 	// scope, so an application does not thread a framework value through every
 	// component and every layout in a chain.
@@ -106,6 +120,11 @@ type GenerateOptions struct {
 	// The refusals win over the map and the resolver alike, since a name is
 	// declined whether or not something could have answered for it.
 	ServerActionRefusals map[string]string
+	// ServerActionNames decides what a server-action value may be. The zero
+	// value, [ActionNamesGo], accepts an exported Go identifier and nothing
+	// else. [ActionNamesResolved] also accepts an operation ID, resolved through
+	// ServerActionResolver alone; see [ActionNameMode].
+	ServerActionNames ActionNameMode
 	// ServerActionAttr is the attribute the lowering writes. Empty uses
 	// [DefaultActionAttr]. A framework driving an existing client library points
 	// it at that library's vocabulary, such as hx-post.
@@ -248,6 +267,9 @@ type Result struct {
 	// kind carries an action, which is what decides whether the handler needs a
 	// native submit channel at all.
 	ActionRefs []ActionRef
+	// Loads are the loads this module declares, in source order, the same
+	// value [LoadRefs] returns with each import path resolved.
+	Loads []LoadRef
 	// ComponentScripts are the components declaring a script block, the same
 	// value [ComponentScripts] returns. It is reported here so a caller that
 	// already compiled need not parse a second time.
@@ -327,9 +349,17 @@ func GenerateModule(filename string, source []byte, options GenerateOptions) (Re
 	// called is a rule about the template, and the diagnostic has to name the
 	// call site rather than a line of emitted Go.
 	compiler.errorExternals = options.ErrorExternals
+	compiler.loadResolver = options.LoadResolver
+	compiler.actionNames = options.ServerActionNames
 	if err := compiler.analyze(); err != nil {
 		return Result{}, err
 	}
+	if options.ExternalsWithoutContext {
+		if err := compiler.refuseContextExternals(options.ContextExternals); err != nil {
+			return Result{}, err
+		}
+	}
+	result.Loads = compiler.loadRefs()
 	// The message table is a generation input, so it is checked here rather
 	// than during analysis: an analysis-only entry point has no table and must
 	// still read a template that uses messages.
@@ -431,6 +461,9 @@ type goEmitter struct {
 	// checks collects the hoisted parameter checks of the component being
 	// emitted.
 	checks []string
+	// loadsScope is the scope an entry component's body runs in when it
+	// evaluates loads: the parameters one level down, beside the loaded values.
+	loadsScope *emitScope
 	// actions and actionAttr mirror the ServerActions and ServerActionAttr
 	// options, which together decide what a server-action attribute lowers to.
 	// resolveAction mirrors ServerActionResolver and answers what actions does
@@ -576,7 +609,7 @@ func (e *goEmitter) emitImports() {
 	// context reaches generated code through an await boundary's bindings,
 	// through any synchronous external whose implementation declared one, and
 	// through a redraw registration, whose Render takes one it does not read.
-	if e.c.usesAwait() || e.usesSyncRenderContext() || e.c.usesReloadable() {
+	if e.c.usesAwait() || e.usesSyncRenderContext() || e.c.usesReloadable() || e.c.usesLoads() {
 		e.b.WriteString("\t\"context\"\n")
 	}
 	// strings is used only by the generated record JSON encoders; every other
@@ -584,10 +617,10 @@ func (e *goEmitter) emitImports() {
 	if len(e.jsonRecords) > 0 {
 		e.b.WriteString("\t\"strings\"\n")
 	}
-	if e.c.usesKind(kindDateTime) || e.c.usesKind(kindDate) || e.c.usesKind(kindTime) {
+	if e.c.usesKind(kindDateTime) || e.c.usesKind(kindDate) || e.c.usesKind(kindTime) || e.c.foreignNeedsTime {
 		e.b.WriteString("\t\"time\"\n")
 	}
-	if e.c.usesKind(kindURL) || e.c.usesReloadable() {
+	if e.c.usesKind(kindURL) || e.c.usesReloadable() || e.c.foreignNeedsURL {
 		e.b.WriteString("\t\"net/url\"\n")
 	}
 	e.b.WriteString("\n\t\"github.com/shibukawa/tinybind-go/htmlbind\"\n")
@@ -636,7 +669,13 @@ func (e *goEmitter) emitImports() {
 			fmt.Fprintf(&e.b, "\t%s %s\n", alias, strconv.Quote(imported.Path))
 		}
 	}
+	// A package a load's types live in that the template did not import. Each
+	// is used by a declaration written after this block.
+	for _, importPath := range sortedKeys(e.c.foreignImports) {
+		fmt.Fprintf(&e.b, "\t%s %s\n", e.c.foreignImports[importPath], strconv.Quote(importPath))
+	}
 	e.b.WriteString(")\n\n")
+	e.b.WriteString(e.foreignImportUses())
 }
 
 func (e *goEmitter) emitDeclaredTypes() {
@@ -672,7 +711,8 @@ func (e *goEmitter) emitComponentParams() error {
 		if e.c.nameExists(name) {
 			return e.c.error(component.Pos, "generated parameter type conflicts with declaration "+name)
 		}
-		if len(component.Parameters) == 0 {
+		hidden := e.c.receivedLoads(e.c.components[component.Name])
+		if len(component.Parameters) == 0 && len(hidden) == 0 {
 			fmt.Fprintf(&e.b, "type %s struct{}\n\n", name)
 			continue
 		}
@@ -680,6 +720,12 @@ func (e *goEmitter) emitComponentParams() error {
 		for _, parameter := range component.Parameters {
 			t, _ := e.c.resolveType(parameter.Type)
 			fmt.Fprintf(&e.b, "\t%s %s\n", goPublicName(parameter.Name), goType(t))
+		}
+		// A component that does not evaluate a load it needs is handed it by
+		// its caller, through a field no caller outside this module can set,
+		// which is right: no caller outside this module calls it.
+		for _, load := range hidden {
+			fmt.Fprintf(&e.b, "\t%s htmlbind.Loaded[%s]\n", hiddenLoadField(load), goType(e.c.loads[load].result))
 		}
 		e.b.WriteString("}\n\n")
 	}
@@ -891,7 +937,7 @@ func (e *goEmitter) emitJSONHelper(t valueType) {
 }
 
 // jsonRecordEncoder names the generated encoder for a declared record.
-func jsonRecordEncoder(name string) string { return "_tinybindJSON" + name }
+func jsonRecordEncoder(name string) string { return "_tinybindJSON" + recordIdent(name) }
 
 // jsonEncodeCall returns an expression encoding code as JSON.
 func jsonEncodeCall(t valueType, code string) string {

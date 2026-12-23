@@ -304,10 +304,49 @@ func (e *goEmitter) emitComponentPlan(component *TemplateDecl) error {
 		scope.paths[name] = goPublicName(name)
 		scope.types[name] = t
 	}
+	// A load handed in by the caller is read straight off the parameters.
+	for _, name := range e.c.receivedLoads(info) {
+		scope.paths[loadPathKey(name)] = hiddenLoadField(name)
+		scope.paths[name] = hiddenLoadField(name) + ".Value"
+		scope.types[name] = e.c.loads[name].result
+	}
 	plan := &planEmitter{e: e, scope: scope}
 	e.rootScope, e.checks = scope, nil
-	defer func() { e.rootScope, e.checks = nil, nil }()
-	if err := e.emitOps(plan, component.Body.([]Node)); err != nil {
+	defer func() { e.rootScope, e.checks, e.loadsScope = nil, nil, nil }()
+	preload := ""
+	if e.c.isEntry(info) && len(info.loadReach) > 0 {
+		// The whole body runs inside one binding whose value is every load the
+		// component needs, so the prologue that computes it is the plan's
+		// leading instruction and runs before anything is written.
+		loadsType := builder + "Loads"
+		loadFunc := prefix + "Load"
+		inner := scope.child(loadsType, loadsType+"Ops")
+		fmt.Fprintf(&e.declarations, "type %s struct {\n\tOuter %s\n", loadsType, params)
+		for _, name := range info.loadReach {
+			load := e.c.loads[name]
+			fmt.Fprintf(&e.declarations, "\t%s htmlbind.Loaded[%s]\n", load.fieldName, goType(load.result))
+			inner.paths[loadPathKey(name)] = load.fieldName
+			inner.paths[name] = load.fieldName + ".Value"
+			inner.types[name] = load.result
+		}
+		fmt.Fprintf(&e.declarations, "}\n\nvar %sOps = htmlbind.Builder[%s]{}\n\n", loadsType, loadsType)
+		if err := e.emitLoadFunc(component, info, loadFunc, loadsType, scope); err != nil {
+			return err
+		}
+		body := &planEmitter{e: e, scope: inner}
+		e.loadsScope = inner
+		if err := e.emitOps(body, component.Body.([]Node)); err != nil {
+			return err
+		}
+		plan.raw(fmt.Sprintf("%s.ValErrCtx(\n\t%s,\n\tfunc(%s %s, value %s) %s { value.Outer = %s; return value },\n\t%s,\n)",
+			builder, loadFunc, receiverIdent, params, loadsType, loadsType, receiverIdent, indentBlock(body.literal(), "\t")))
+		// A storing component is neither prepared nor preloaded, so a hit
+		// does not fetch; see Plan.Bind.
+		if !info.cache.stores() {
+			preload = fmt.Sprintf("\tPreload: func(ctx context.Context, %s %s) error {\n\t\t_, err := %s(ctx, %s)\n\t\treturn err\n\t},\n",
+				receiverIdent, params, loadFunc, receiverIdent)
+		}
+	} else if err := e.emitOps(plan, component.Body.([]Node)); err != nil {
 		return err
 	}
 	// transitiveHead already starts at this component, so it covers the component's
@@ -425,8 +464,8 @@ func (e *goEmitter) emitComponentPlan(component *TemplateDecl) error {
 			return err
 		}
 	}
-	fmt.Fprintf(&e.b, "var %sPlan = &htmlbind.Plan[%s]{\n\tHead: %s,\n%s%s%s%s%s%s%s%s%s\tOps: %s,\n}\n\n",
-		prefix, params, head, headSources, assets, vary, boundaryField, await, cacheScope, slots, check, cache, indentBlock(ops, "\t"))
+	fmt.Fprintf(&e.b, "var %sPlan = &htmlbind.Plan[%s]{\n\tHead: %s,\n%s%s%s%s%s%s%s%s%s%s\tOps: %s,\n}\n\n",
+		prefix, params, head, headSources, assets, vary, boundaryField, await, cacheScope, slots, check, cache, preload, indentBlock(ops, "\t"))
 
 	name := e.c.componentGoName(component.Name)
 	fmt.Fprintf(&e.b, "// %s binds %s to its parameters, producing a renderable fragment.\n", name, component.Name)
@@ -480,6 +519,11 @@ func (e *goEmitter) emitCachePolicy(component *TemplateDecl, prefix, params, hea
 			return err
 		}
 		parts = append(parts, cacheKeyCall(t, receiverIdent+"."+goPublicName(parameter.Name)))
+	}
+	// A load handed in is not a declared parameter, but the output depends on
+	// it, so its identity joins the key: the callee and its argument values.
+	for _, name := range e.c.receivedLoads(info) {
+		parts = append(parts, "htmlbind.KeyString("+receiverIdent+"."+hiddenLoadField(name)+".Key)")
 	}
 	key := `""`
 	if len(parts) > 0 {
@@ -564,7 +608,7 @@ func cacheKeyEncoder(t valueType) string {
 }
 
 // cacheKeyRecordEncoder names the generated key encoder for a declared record.
-func cacheKeyRecordEncoder(name string) string { return "_tinybindKey" + name }
+func cacheKeyRecordEncoder(name string) string { return "_tinybindKey" + recordIdent(name) }
 
 // emitCacheKeyHelpers writes one encoder per record reachable from a cached
 // component's parameters.
@@ -939,6 +983,9 @@ func listShapeConst(shape string) string {
 // written by [goEmitter.emitActionFormFields], once the start tag is closed.
 func (e *goEmitter) emitServerAction(p *planEmitter, node *ElementNode, attribute Attribute) error {
 	name, _ := staticAttributeText(attribute)
+	if e.c.isOperation(name) {
+		return e.emitOperationAction(p, node, attribute, name)
+	}
 	// A refused name is one the caller resolved and then declined, so it is
 	// reported as what it is rather than as unknown. Leaving it merely absent
 	// would name a missing registration, which is the wrong cause and points an
@@ -981,7 +1028,26 @@ func (e *goEmitter) reservesClientHandlers() bool { return e.scopeID != "" }
 // framework owns the route a form would post to, so this module writes no form
 // markup for it.
 func (e *goEmitter) actionSelector(name string) string {
-	return e.actionSelectors[name]
+	return e.c.actionSelectorFor(name)
+}
+
+// emitOperationAction lowers a server-action naming an operation ID. Only the
+// resolver can answer one: an operation is the framework's, not a handler in
+// the package beside the template, so neither the map nor a refusal applies.
+func (e *goEmitter) emitOperationAction(p *planEmitter, node *ElementNode, attribute Attribute, name string) error {
+	if e.resolveAction == nil {
+		return e.c.error(attribute.Pos, ServerActionAttr+" names the operation "+quoteName(name)+
+			", which only ServerActionResolver can resolve, and none is configured")
+	}
+	url, ok := e.resolveAction(name)
+	if !ok {
+		return e.c.error(attribute.Pos, "no operation "+quoteName(name)+" was resolved; the configured resolver did not answer for it")
+	}
+	p.static(" " + e.actionAttr + `="` + escapeAttributeValue(url) + `"`)
+	if node.Name == "form" && !hasAttribute(node, "method") {
+		p.static(` method="post"`)
+	}
+	return nil
 }
 
 // emitActionFormFields writes the hidden fields a native submit needs, directly
@@ -1472,6 +1538,11 @@ func (e *goEmitter) emitAwaitOp(p *planEmitter, node *syntax.AwaitNode) error {
 					// plan's own check and runs before this component writes
 					// its first byte.
 					e.checks = append(e.checks, line)
+				} else if p.scope == e.loadsScope && !strings.Contains(line, receiverIdent+"."+"Outer.Outer.") &&
+					strings.Contains(line, receiverIdent+".Outer.") && !e.readsLoad(binding.Call) {
+					// The load prologue's scope holds the parameters one level
+					// down, so the same check reads them from there.
+					e.checks = append(e.checks, strings.ReplaceAll(line, receiverIdent+".Outer.", receiverIdent+"."))
 				} else {
 					// Rooted in a loop item or an enclosing boundary's scope,
 					// which exist only once rendering reaches them.
@@ -1634,6 +1705,16 @@ func (e *goEmitter) emitComponentOp(p *planEmitter, node *ComponentNode) error {
 		if code, ok := values[parameter.Name]; ok {
 			fields = append(fields, goPublicName(parameter.Name)+": "+code)
 		}
+	}
+	// A callee that does not evaluate its loads is handed them from this scope,
+	// which holds every one it needs: either this component evaluated them or
+	// it was handed them in turn.
+	for _, name := range e.c.receivedLoads(component) {
+		path, ok := p.scope.paths[loadPathKey(name)]
+		if !ok {
+			return fmt.Errorf("load %s is not in scope at the call to %s", name, node.Name)
+		}
+		fields = append(fields, hiddenLoadField(name)+": "+receiverIdent+"."+path)
 	}
 	p.flush()
 	withContext := false

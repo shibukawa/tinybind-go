@@ -61,6 +61,9 @@ func CollectChain(w io.Writer, collect Collector, wrappers []Wrapper, leaf Fragm
 	if collect != nil {
 		collect.Begin(opts.validatorTag)
 	}
+	if chainLoads(wrappers, leaf) {
+		opts.ctx = withLoadMemo(opts.renderContext())
+	}
 	composed, head, err := assembleContext(opts.renderContext(), collect, wrappers, leaf)
 	if err != nil {
 		return nil, err

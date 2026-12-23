@@ -103,6 +103,10 @@ type Route struct {
 	Params []Segment
 	// Layouts are the ancestor layouts, outermost first.
 	Layouts []Layout
+	// Capabilities is what the route's templates read and post to. Discovery
+	// leaves it empty; [GenerateTree] fills it in [Result.Routes], because only
+	// compiling the templates can answer it.
+	Capabilities PageCapabilities
 }
 
 // Pattern returns the stdlib ServeMux pattern for the page, which is always a

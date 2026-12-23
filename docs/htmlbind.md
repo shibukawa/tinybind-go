@@ -993,6 +993,112 @@ export component Card(id: string): html {
 }
 ```
 
+## Loading from another package
+
+An external is a function of the template's own package. A page whose data
+lives elsewhere — a `resources/` package that also answers MCP, say — reads it
+with a `load` declaration instead:
+
+```text
+import "example.com/app/resources/users"
+
+load user  = users.Get(id: id)
+load teams = users.Teams(userID: id, limit: 20)
+
+export component Page(id: int): html {
+<h1>{user.Name}</h1>
+<ul>{for team in teams.Items}<li>{team.Name}</li>{/for}</ul>
+}
+```
+
+The callee is an exported function of the imported package with one shape:
+
+```go
+func Get(ctx context.Context, in GetInput) (UserDetail, error)
+
+type GetInput struct {
+	ID int `input:"id"`
+}
+```
+
+That is the whole contract, and it is what keeps a load a read with a typed
+input: nothing else is accepted.
+
+### Arguments
+
+Arguments are named, and each name is a field of the input struct. A field is
+named the way BindObject names it — its `input` tag (or another source tag),
+and otherwise its Go name with the first letter lowered, so `Limit` is set as
+`limit`. A field you do not name keeps its zero value; no `default` applies.
+
+Each value is an ordinary template expression over the component's
+parameters, so a path or query parameter reaches a load exactly as it reaches
+markup. An argument may not read another load: the loads of a render run
+together, so none can wait for another.
+
+A name that is not a field, a value of the wrong type, and a field whose Go
+type no template value can express are all generation errors at the template.
+
+### Reading the result
+
+The name is in scope in every component of the module, typed as the callee's
+result. A struct's fields are read by their Go names: `{user.Name}`. Go types
+map to template types like this:
+
+| Go | Template |
+| --- | --- |
+| `string`, `bool`, `int`, `float64` | `string`, `bool`, `int`, `float` |
+| `time.Time`, `url.URL`, `[]byte` | `datetime`, `url`, `bytes` |
+| an exported named struct, generic or not | a record, named by its Go spelling (`users.Team`) |
+| `[]T` | `T[]` |
+| `*T` | `T?` |
+
+A field of any other type — `int64`, a named string type, a map, a slice of
+pointers — is not readable, and reading one says why. Such a struct can still
+be passed to a component whose parameter is typed with the same name, for
+example `component Row(team: users.Team): html`.
+
+No other binder may take a load's name: a parameter, `{val}`, loop variable, or
+`await` binding of the same name is an error, so the name always means the
+load.
+
+### When it runs
+
+A load is called once per render, however many components read it and however
+many times. The loads one render needs run concurrently, and the page's and its
+layouts' loads run together, before anything is written.
+
+Which component calls it follows from who reads it. An exported component
+evaluates every load it reads, and every load the private components it renders
+read; those private components are handed the value rather than calling again.
+The arguments are therefore evaluated in the exported component's parameters,
+and every exported component reading a load must supply them.
+
+An exported component rendered inside another component evaluates its own
+loads where it renders, which is after the page has started writing. Within one
+render it shares a call with any identical load already made.
+
+### When it fails
+
+A load's error never renders a fallback. It ends the render before the first
+byte, as an `*htmlbind.LoadError` that unwraps to the callee's own error, so the
+status helpers choose the response exactly as they do for a `{val}` loader:
+
+```go
+if in.ID == 0 {
+	return UserDetail{}, httpbind.NotFound(httpbind.Problem{Code: "no_user"})
+}
+```
+
+A page is a read of its resources, and a page rendered with one of them
+missing would show something false.
+
+### Caching
+
+A `@cache` component that evaluates its loads keys on its parameters, which
+determine the loads' arguments, so a hit skips the fetch. One that is handed a
+load keys on the load's identity too — the callee and its argument values.
+
 ## Async components
 
 An `external async` function runs concurrently while the page renders. Your Go

@@ -896,6 +896,107 @@ export component Card(id: string): html {
 }
 ```
 
+## 別パッケージから読み込む
+
+external はテンプレート自身のパッケージの関数です。データが別の場所 ——
+たとえば MCP にも答える `resources/` パッケージ —— にあるページは、代わりに
+`load` 宣言で読み込みます。
+
+```text
+import "example.com/app/resources/users"
+
+load user  = users.Get(id: id)
+load teams = users.Teams(userID: id, limit: 20)
+
+export component Page(id: int): html {
+<h1>{user.Name}</h1>
+<ul>{for team in teams.Items}<li>{team.Name}</li>{/for}</ul>
+}
+```
+
+呼び出せるのは、import したパッケージの公開関数で、形は一つだけです。
+
+```go
+func Get(ctx context.Context, in GetInput) (UserDetail, error)
+
+type GetInput struct {
+	ID int `input:"id"`
+}
+```
+
+契約はこれだけで、load が「型付きの入力を持つ読み取り」であり続けるのはこのためです。
+ほかの形は受け付けません。
+
+### 引数
+
+引数は名前付きで、名前は入力 struct のフィールドです。フィールドの名前は BindObject
+と同じ規則で決まります。`input` タグ(またはほかのソースタグ)、なければ先頭を小文字に
+した Go 名なので、`Limit` は `limit` で指定します。指定しなかったフィールドはゼロ値の
+ままで、`default` は適用されません。
+
+値は component の引数を読む通常のテンプレート式なので、パスやクエリの引数はマークアップ
+に届くのと同じように load に届きます。引数がほかの load を読むことはできません。1 回の
+描画の load はまとめて走るので、どれもほかを待てないからです。
+
+フィールドでない名前、型の合わない値、テンプレートの値では表せない Go 型のフィールドは、
+いずれもテンプレート上の生成エラーです。
+
+### 結果を読む
+
+名前はモジュールのすべての component でスコープにあり、型は呼び出し先の結果です。
+struct のフィールドは Go 名で読みます(`{user.Name}`)。Go の型は次のように対応します。
+
+| Go | テンプレート |
+| --- | --- |
+| `string`, `bool`, `int`, `float64` | `string`, `bool`, `int`, `float` |
+| `time.Time`, `url.URL`, `[]byte` | `datetime`, `url`, `bytes` |
+| 公開された名前付き struct(ジェネリクス可) | Go の綴りで名付けたレコード(`users.Team`) |
+| `[]T` | `T[]` |
+| `*T` | `T?` |
+
+それ以外の型のフィールド —— `int64`、名前付き文字列型、map、ポインタのスライス ——
+は読めず、読もうとすると理由が示されます。そうした struct も、同じ名前で型付けした引数を
+持つ component には渡せます(`component Row(team: users.Team): html` など)。
+
+load の名前をほかの束縛が取ることはできません。同名の引数、`{val}`、ループ変数、`await`
+束縛はエラーになるので、その名前は常に load を指します。
+
+### いつ走るか
+
+load は 1 回の描画につき 1 度だけ呼ばれます。何個の component が何回読んでも同じです。
+1 回の描画に必要な load は並行に走り、ページとそのレイアウトの load も、何かを書く前に
+まとめて走ります。
+
+どの component が呼ぶかは、誰が読むかで決まります。公開 component は、自分が読む load と、
+自分が描画する private component が読む load をすべて評価し、private component は呼び直さず
+に値を受け取ります。そのため引数は公開 component の引数の中で評価され、load を読む公開
+component はどれもその引数を持っている必要があります。
+
+別の component の中で描画される公開 component は、描画される位置で自分の load を評価します。
+これはページが書き始めた後です。同じ描画の中では、すでに行われた同一の load と呼び出しを
+共有します。
+
+### 失敗したとき
+
+load のエラーが fallback を描画することはありません。最初のバイトより前に描画を終わらせ、
+呼び出し先のエラーを unwrap する `*htmlbind.LoadError` になるので、`{val}` の loader と
+まったく同じように、ステータスヘルパーが応答を選びます。
+
+```go
+if in.ID == 0 {
+	return UserDetail{}, httpbind.NotFound(httpbind.Problem{Code: "no_user"})
+}
+```
+
+ページはリソースの読み取りであり、そのうち一つが欠けたまま描画されたページは偽りを
+表示することになります。
+
+### キャッシュ
+
+自分で load を評価する `@cache` component は引数をキーにします。引数が load の引数を
+決めるので、ヒットすれば取得も省かれます。load を受け取る component は、load の識別子
+—— 呼び出し先と引数の値 —— もキーに含めます。
+
 ## 非同期 component
 
 `external async` で宣言した関数は、ページの描画中に並行して実行されます。Go 側の

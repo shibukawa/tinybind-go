@@ -48,6 +48,7 @@ func Signatures(filename string, source []byte, options ...AnalysisOption) ([]Si
 	}
 	compiler := newCompiler(filename, string(source), module, true)
 	compiler.bindings = bindings
+	compiler.applyAnalysisInputs(options)
 	if err := compiler.analyze(); err != nil {
 		return nil, err
 	}

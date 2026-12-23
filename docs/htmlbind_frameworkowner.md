@@ -685,6 +685,77 @@ The discovered router does all of this for you. What it derives — the hash, th
 endpoint path, which handlers are exposed — is described in
 [httpbind_discovered_router.md](httpbind_discovered_router.md).
 
+### Supplying load signatures
+
+A template `load` calls a function in another Go package, and this module reads
+no Go, so generation asks you for the signature:
+
+```go
+out, err := htmlbind.GenerateModule("page.tb.html", source, htmlbind.GenerateOptions{
+	Package:      "id_",
+	LoadResolver: func(importPath, function string) (htmlbind.LoadFunc, error) { ... },
+})
+```
+
+A `LoadFunc` describes `In` and `Out` structurally — `GoType` values for the
+kinds a template can read, and a `Structs` table of every named struct either
+reaches — and the compiler type-checks the call, the arguments, and every field
+read against it. Analysis entry points take the same resolver through
+`htmlbind.WithAnalysisLoads`. A template declaring no load never calls it.
+
+`routetree.GenerateTree` and the package generator supply one by default, which
+type-checks the imported package with the go command run in the route root —
+what building the generated code would do anyway. Set
+`routetree.GenerateOptions.LoadResolver` when you already hold the packages.
+`htmlbind.LoadRefs` reports what a template loads without resolving anything.
+
+At runtime a load's failure is an `*htmlbind.LoadError` returned before any byte
+is written, from the leaf and from every layout of the chain alike; the render
+entry points run every member's loads together during assembly. It unwraps to
+the callee's error, so the route's error writer — `WriteError`, or whatever your
+`Symbols` point it at — is the hook: map your not-found sentinel with
+`errors.Is` and you are done.
+
+### Naming an operation instead of a handler
+
+`GenerateOptions.ServerActionNames = htmlbind.ActionNamesResolved` lets
+`server-action` also name an operation ID — letters, digits, `_`, `-` and `.`,
+at most 128 bytes, and not an exported Go identifier:
+
+```html
+<form server-action="users.retire">
+```
+
+An operation is resolved only through `ServerActionResolver`; the map and the
+refusals are for Go handlers, which keep every rule they had. The selector a
+native submit carries is the operation ID itself, so the form posts to whatever
+URL the resolver returned — the page's own path keeps post-to-self, PRG, and the
+CSRF field working unchanged — and your dispatcher reads `users.retire` back.
+
+`ActionRef.Operation` marks such a reference, and `ActionRef.Fields` lists the
+form's named controls — `input`, `select`, `textarea`, `button` — with `type`,
+`required`, and whether the control sits inside a conditional block.
+`FieldsIncomplete` says the form also renders something this module cannot see
+into: a component, a slot, or a computed name. Checking those fields against the
+operation's input schema is yours.
+
+### Reporting what a page reads
+
+`routetree.Result.Routes` carries each route with `Capabilities` filled in from
+its compiled templates, layouts first: the loads (`Loads`, each with its import
+path and function), the operation IDs its forms post to (`Actions`), and those
+forms with their fields (`Forms`). That is what invalidation, an agent's tool
+list, and a `<link rel="alternate">` to a resource's JSON are built from.
+
+### Keeping data loading out of externals
+
+`GenerateOptions.ExternalsWithoutContext` (and the routetree option of the same
+name) makes an external whose Go implementation takes a `context.Context` a
+generation error at its declaration. A framework in which a page reads data
+only through `load` sets it, because a context-taking external is how loading
+otherwise slips past that; a formatting helper has no use for the context and is
+unaffected. `ContextExternals` is what decides which externals take one.
+
 ## What you have to do yourself
 
 Everything below is a mechanism the module ships and a policy it does not. Each

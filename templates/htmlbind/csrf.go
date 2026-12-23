@@ -67,7 +67,7 @@ func (c *compiler) unsafeForm(node *ElementNode) (bool, error) {
 	// Only when a selector resolved, though: with none the form keeps no native
 	// channel, stays a GET form, and a token in it would reach history, logs, and
 	// referrers.
-	if name, action := serverActionName(node); action && c.actionSelectors[name] != "" {
+	if name, action := serverActionName(node); action && c.actionSelectorFor(name) != "" {
 		method = "post"
 	}
 	if !unsafeFormMethods[strings.ToLower(strings.TrimSpace(method))] {
