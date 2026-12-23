@@ -724,6 +724,36 @@ ID そのものなので、フォームは resolver が返した URL へ POST �
 中を見られないもの(component、slot、計算された name)もフォームが描画することを示します。
 それらのフィールドをオペレーションの入力スキーマと照合するのは実装側の仕事です。
 
+ルートツリーでは、ページ自身の POST ルートがこれらのフォームも受けます。フォームが
+オペレーションを指すページには registry がこのルートを登録します。Go ハンドラのフォームと
+同じルートなので、両方を持つページでも登録は一度です。`RegistryRoute.Operations` は、
+それらのフォームが指すオペレーション ID を、レイアウトを先にして重複を除いて並べます。
+オペレーションを指す裸のボタンはネイティブ送信を持たないので数えません。
+`Symbols.DispatchOperations` に `ErrorAlias` パッケージの関数を設定すると、ページの
+Go ハンドラのどれでもないセレクタはその一覧とともにそこへ渡ります。
+
+```go
+e.Symbols.DispatchOperations = "DispatchOperations"
+```
+
+```go
+mux.HandleFunc("POST /users/{id}", func(w http.ResponseWriter, r *http.Request) {
+	switch web.ActionSelector(r, "_action") {
+	case "d71506d06c1e/Retire": // ページに Go ハンドラのフォームがあれば
+		web.DispatchAction(w, r, id_.Retire)
+	default:
+		web.DispatchOperations(w, r, "users.retire", "users.rename")
+	}
+})
+```
+
+引数はトランスポートの値(fasthttp では `ctx` だけ)と、それに続く文字列リテラルの ID です。
+関数はセレクタを自分で読み、一覧と照合し、レスポンスを持ちます。このモジュールは
+オペレーションが何であるかを知りません。既定の空のままでもルートは存在し、405 ではなく
+400 の `unknown_action` を返します。オペレーションを指さないページの出力はどちらでも
+変わりません。`Operations` はルートの `Capabilities` から読まれ、`GenerateTree` は
+registry を描画する前にそれを埋めます。`Emitter.Registry` を直接呼ぶ場合は自分で埋めます。
+
 ### ページが何を読むかを報告する
 
 `routetree.Result.Routes` は、コンパイルしたテンプレートから `Capabilities` を埋めた各

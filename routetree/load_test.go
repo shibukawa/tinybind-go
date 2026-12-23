@@ -120,11 +120,51 @@ export component Page(id: int): html {
 </form>
 }
 `,
+	// web is the framework runtime the tree's generated code calls: httpbind
+	// itself plus DispatchOperations, which is what a framework resolving
+	// operations supplies.
+	"web/web.go": `package web
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/shibukawa/tinybind-go/httpbind"
+)
+
+type Problem = httpbind.Problem
+
+var (
+	BadRequest     = httpbind.BadRequest
+	WriteError     = httpbind.WriteError
+	PathValue      = httpbind.PathValue
+	Queries        = httpbind.Queries
+	QueryLookup    = httpbind.QueryLookup
+	QueryLookupAll = httpbind.QueryLookupAll
+	ActionSelector = httpbind.ActionSelector
+	DispatchAction = httpbind.DispatchAction
+)
+
+// DispatchOperations answers which operation of the page's list was submitted,
+// with the path value and a field, so the test sees what reached it.
+func DispatchOperations(w http.ResponseWriter, r *http.Request, operations ...string) {
+	selector := ActionSelector(r, "_action")
+	for _, operation := range operations {
+		if operation == selector {
+			fmt.Fprintf(w, "%s id=%s reason=%s of [%s]", selector, r.PathValue("id"), r.FormValue("reason"), strings.Join(operations, " "))
+			return
+		}
+	}
+	WriteError(w, r, BadRequest(Problem{Code: "unknown_operation"}))
+}
+`,
 	"pages/server_test.go": `package pages
 
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -167,6 +207,28 @@ func TestAPageRendersWhatItLoads(t *testing.T) {
 		if got := users.Calls[name].Load(); got != want {
 			t.Errorf("%s called %d times, want %d", name, got, want)
 		}
+	}
+}
+
+func post(target string, form url.Values) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	NewServeMux(htmlbind.WithCSRFToken("token")).ServeHTTP(rec, request)
+	return rec
+}
+
+func TestANativeSubmitOfAnOperationFormReachesDispatchOperations(t *testing.T) {
+	reset()
+	rec := post("/users/7", url.Values{"_action": {"users.retire"}, "id": {"7"}, "reason": {"left"}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+	}
+	if got, want := rec.Body.String(), "users.retire id=7 reason=left of [users.retire]"; got != want {
+		t.Errorf("body = %q, want %q", got, want)
+	}
+	if rec := post("/users/7", url.Values{"_action": {"users.ban"}}); rec.Code != http.StatusBadRequest {
+		t.Errorf("an operation the page does not name answered %d: %s", rec.Code, rec.Body)
 	}
 }
 
@@ -241,9 +303,14 @@ func goCommand(t *testing.T, dir string, args ...string) string {
 func TestLoadingPagesBuildAndServe(t *testing.T) {
 	dir := writeLoadModule(t)
 	goCommand(t, dir, "mod", "tidy")
+	emitter := NewEmitter()
+	emitter.Symbols.ErrorImport = "example.com/app/web"
+	emitter.Symbols.ErrorAlias = "web"
+	emitter.Symbols.DispatchOperations = "DispatchOperations"
 	result, err := GenerateTree(GenerateOptions{
 		Config:            Config{Root: filepath.Join(dir, "pages"), ImportBase: "example.com/app/pages"},
 		RootPackage:       "pages",
+		Emitter:           emitter,
 		ServerActionNames: htmlbind.ActionNamesResolved,
 		ActionResolver: func(name string) (string, bool) {
 			return "/users/{id}", name == "users.retire"

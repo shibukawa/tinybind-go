@@ -370,16 +370,17 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 		allActions[i].NativeForm = nativeForm[allActions[i].RelDir+"\x00"+allActions[i].Name]
 	}
 
+	// Capabilities are filled before the registry renders, because the page POST
+	// route also serves the operations a route's forms name.
+	for i := range tree.Routes {
+		tree.Routes[i].Capabilities = routeCapabilities(tree.Routes[i], capabilities)
+	}
 	registry, err := emitter.Registry(tree, rootPackage, analyses, layoutSignatures, allActions)
 	if err != nil {
 		return Result{}, err
 	}
 	out = append(out, Generated{Path: filepath.Join(tree.Root, registryOut), Source: registry, Registry: true})
-	routes := make([]Route, len(tree.Routes))
-	for i, route := range tree.Routes {
-		route.Capabilities = routeCapabilities(route, capabilities)
-		routes[i] = route
-	}
+	routes := append([]Route(nil), tree.Routes...)
 	return Result{Files: out, Assets: assets, Routes: routes, Actions: allActions}, nil
 }
 

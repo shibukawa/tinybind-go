@@ -739,6 +739,39 @@ form's named controls — `input`, `select`, `textarea`, `button` — with `type
 into: a component, a slot, or a computed name. Checking those fields against the
 operation's input schema is yours.
 
+In a route tree, the page's own POST route serves these forms too. The
+registry gives every page whose forms name an operation that route — the same
+one its Go handler forms use, so a page holding both registers it once — and
+`RegistryRoute.Operations` lists the operation IDs those forms name, layouts
+first, deduplicated. A bare button naming an operation does not count, since it
+has no native submit. Set `Symbols.DispatchOperations` to a function in your
+`ErrorAlias` package, and any selector that is not one of the page's Go handlers
+goes to it with that list:
+
+```go
+e.Symbols.DispatchOperations = "DispatchOperations"
+```
+
+```go
+mux.HandleFunc("POST /users/{id}", func(w http.ResponseWriter, r *http.Request) {
+	switch web.ActionSelector(r, "_action") {
+	case "d71506d06c1e/Retire": // a Go handler form, if the page has one
+		web.DispatchAction(w, r, id_.Retire)
+	default:
+		web.DispatchOperations(w, r, "users.retire", "users.rename")
+	}
+})
+```
+
+The arguments are the transport values (`ctx` alone on fasthttp) followed by
+the IDs as string literals. Your function reads the selector itself, checks it
+against the list, and owns the response; this module never knows what an
+operation is. Left empty, which is the default, the route still exists and
+answers `unknown_action` with 400 rather than 405. A page naming no operation
+is emitted unchanged either way. `Operations` comes from the route's
+`Capabilities`, which `GenerateTree` fills before rendering the registry; a
+direct `Emitter.Registry` caller fills them itself.
+
 ### Reporting what a page reads
 
 `routetree.Result.Routes` carries each route with `Capabilities` filled in from
