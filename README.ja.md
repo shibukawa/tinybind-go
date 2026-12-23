@@ -401,7 +401,7 @@ experiment を有効にした strip 済み wasm ビルドは、同じプログ�
 
 生成バインディングコードは TinyGo を第一級の対象とします。JSON runtime は `net/http` から独立しており、TinyGo の HTTP 標準ライブラリ経路が使えない js/wasm でも利用できます。
 
-検証済み: **TinyGo 0.42.0 + Go 1.27.x**。
+必要環境: **TinyGo 0.45.0 以降 + Go 1.27.x**。
 
 ```bash
 ./scripts/tinygo-check.sh
@@ -420,7 +420,7 @@ experiment を有効にした strip 済み wasm ビルドは、同じプログ�
 
 | 項目 | 制限 |
 |------|------|
-| ツールチェイン | プロジェクト基準は TinyGo 0.42.0 + Go 1.27.x |
+| ツールチェイン | プロジェクト基準は TinyGo 0.45.0 以降 + Go 1.27.x |
 | js/wasm HTTP | 現行基準ではビルドできる。TinyGo 0.41.1 + Go 1.26.x で見られた `net/http/roundtrip_js.go` のコンパイル失敗は解消された。HTTP 不要の WASM では依然として `jsonbind` の方が小さい |
 | ストリーミング | `WriteStream` はホストの `go test` を推奨。TinyGo 行列は未整備 |
 | ServeMux | `DefaultOptions` は `net/http.ServeMux` と `tinygodriver/httpmux.ServeMux` の両方を探索。TinyGo で Go 1.22 のメソッド・ワイルドカードルーティングを使う場合は `httpmux` を利用 |

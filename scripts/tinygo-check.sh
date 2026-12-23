@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Verify tinybind runtimes and generated code under TinyGo.
-# Project baseline: TinyGo 0.42.
+# Project baseline: TinyGo 0.45.0 or newer.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -15,8 +15,9 @@ tinygo version
 
 TINYGO_VERSION="$(tinygo version | awk '{print $3}')"
 GO_VERSION="$(go env GOVERSION)"
-if [[ "$TINYGO_VERSION" != "0.42.0" ]]; then
-  echo "expected TinyGo 0.42.0, got $TINYGO_VERSION" >&2
+MIN_TINYGO_VERSION="0.45.0"
+if [[ "$(printf '%s\n%s\n' "$MIN_TINYGO_VERSION" "$TINYGO_VERSION" | sort -V | head -n1)" != "$MIN_TINYGO_VERSION" ]]; then
+  echo "expected TinyGo $MIN_TINYGO_VERSION or newer, got $TINYGO_VERSION" >&2
   exit 1
 fi
 if [[ "$GO_VERSION" != go1.27.* ]]; then
@@ -37,7 +38,7 @@ tinygo test ./internal/tinycheck ./httpbind
 # an overflow shows up as a wrong answer rather than a crash.
 tinygo test ./jsonbind
 tinygo test -target=wasip1 ./jsonbind
-# database/sql builds under TinyGo 0.42, so the SQL runtime is a target too.
+# database/sql builds under the baseline TinyGo, so the SQL runtime is a target too.
 tinygo test ./sqlbind
 # The DynamoDB item codec. Only the codec tests build here: the ones beside them
 # drive the driver over an httptest server, and TinyGo has no net/http server,
