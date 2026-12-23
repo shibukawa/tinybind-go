@@ -68,6 +68,19 @@ type RegistryRoute struct {
 	// wrapping it. One POST registration serves them all and the generated
 	// dispatcher branches on the selector.
 	FormActions []RegistryFormAction
+	// Operations are the operation IDs the route's forms name, the page's and
+	// every layout's above it, deduplicated, in the order
+	// [PageCapabilities.Actions] uses. Only a form counts, as for FormActions: a
+	// bare button naming an operation has no native submit to serve.
+	//
+	// They are read from the route's Capabilities, which [GenerateTree] fills
+	// before rendering the registry. A caller of [Emitter.Registry] that fills
+	// none gets none.
+	//
+	// The same POST route serves them, and the dispatcher hands any selector
+	// that is not one of FormActions to [Symbols.DispatchOperations] with this
+	// list. Where that symbol is empty they fall to the unknown_action default.
+	Operations []string
 }
 
 // RegistryFormAction is one server function a page's POST route dispatches to.
@@ -244,7 +257,8 @@ func (e *Emitter) registryModel(tree *Tree, rootPackage string, analyses []Analy
 		for _, layout := range route.Layouts {
 			collectActions(layout.RelDir)
 		}
-		if len(entry.FormActions) > 0 {
+		entry.Operations = formOperations(route.Capabilities)
+		if len(entry.FormActions) > 0 || len(entry.Operations) > 0 {
 			entry.PostPattern = model.Symbols.RoutePostPattern(route)
 			// The dispatcher body names both transport values, so a tree of
 			// nothing but raw handlers still imports the request package once one
@@ -387,4 +401,20 @@ func pageBinding(analysis Analysis) []ComposerArg {
 		})
 	}
 	return fields
+}
+
+// formOperations is the operation IDs a route's forms name, deduplicated, in
+// the order the capabilities report them. A button naming an operation is left
+// out: it has no native submit, so the page POST has nothing of its to serve.
+func formOperations(capabilities PageCapabilities) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, ref := range capabilities.Forms {
+		if !ref.Operation || ref.Element != "form" || seen[ref.Handler] {
+			continue
+		}
+		seen[ref.Handler] = true
+		out = append(out, ref.Handler)
+	}
+	return out
 }

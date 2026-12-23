@@ -143,6 +143,17 @@ type Symbols struct {
 	// no template can spell portably.
 	ActionSelector string
 	DispatchAction string
+	// DispatchOperations is a selector on ErrorAlias naming what the page's own
+	// POST route calls for a selector that is not one of its Go handler forms,
+	// on a page whose forms name operations. It takes the transport values
+	// followed by the route's operation IDs as string literals, reads the
+	// selector itself, checks it against that list, and owns the response.
+	//
+	// Empty, the default, keeps the unknown_action answer for every selector no
+	// Go handler matches, so an operation form posts to a route that refuses it.
+	// A framework resolving operations sets it; this module never knows what an
+	// operation is.
+	DispatchOperations string
 	// StrconvImport is the package providing the scalar parsers. It is only
 	// imported when a route actually declares a non-string input.
 	StrconvImport string

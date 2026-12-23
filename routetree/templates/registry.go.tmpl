@@ -139,7 +139,10 @@ pattern with its path parameters already filled in. The hidden selector says
 which handler, since the address no longer does.
 
 One registration serves every server function the page can reach, so a page
-holding several forms needs no second route and no second pattern.
+holding several forms needs no second route and no second pattern. A selector
+naming none of the page's Go handlers goes to Symbols.DispatchOperations with
+the operation IDs the page's forms name, where a framework set that symbol and
+the page has any; otherwise it is refused as unknown_action.
 */ -}}
 {{- define "actiondispatch" }}
 {{- $r := .Route }}{{- $t := .Top }}
@@ -150,7 +153,11 @@ func({{ $t.Symbols.HandlerParams }}) {
 			{{ $t.Symbols.ErrorAlias }}.{{ $t.Symbols.DispatchAction }}({{ $t.Symbols.TransportArgs }}, {{ .Package }}{{ .Name }})
 {{- end }}
 		default:
+{{- if and $t.Symbols.DispatchOperations $r.Operations }}
+			{{ $t.Symbols.ErrorAlias }}.{{ $t.Symbols.DispatchOperations }}({{ $t.Symbols.TransportArgs }}{{ range $r.Operations }}, {{ . | quote }}{{ end }})
+{{- else }}
 			{{ $t.Symbols.ErrorAlias }}.{{ $t.Symbols.WriteError }}({{ $t.Symbols.TransportArgs }}, {{ $t.Symbols.ErrorAlias }}.{{ $t.Symbols.BadRequest }}({{ $t.Symbols.ErrorAlias }}.{{ $t.Symbols.Problem }}{Code: "unknown_action", Message: "no server function on this page matches the submitted selector"}))
+{{- end }}
 		}
 	}
 {{- end }}

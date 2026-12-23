@@ -41,6 +41,14 @@ a_form_makes_every_render_of_that_page_need_a_token:
   consequence: adopting a form action turns the page's render option from optional to required, for every render of that page including ones that never submit
   correct_but_unstated: the failure is the designed behavior; what was unstated is that this feature is what triggers it, since before this a server-action form carried no token and so never reached the check
   seen_in: internal/pagesfixture, where adding one form required a token on every render of the tree
+operation_forms_share_the_page_post:
+  asked: 2026-12-24, downstream change request U5, a follow-up to U2 (v0.6.2)
+  gap: an operation form under htmlbind.ActionNamesResolved posted natively to its page, but PostPattern followed FormActions alone, so the submit answered 405 and no template override could fix it because RegistryModel carried no operation data
+  as_built: RegistryRoute.Operations, read from Route.Capabilities.Forms with Element form, deduplicated in capability order; PostPattern set when FormActions or Operations is non-empty; Symbols.DispatchOperations, empty by default, called from the actiondispatch default branch with TransportArgs and the IDs as string literals
+  ordering: GenerateTree now fills Route.Capabilities before rendering the registry rather than after, which is what lets the registry read them
+  default_changes_one_answer: with the symbol empty an operation-form page gains the POST and answers 400 unknown_action where it answered 405; a page naming no operation regenerates byte for byte whether or not the symbol is set
+  the_callee_owns_meaning: this module passes the list and never resolves, authorizes or runs an operation
+  tests: routetree/operation_route_test.go for the model and both transports, and routetree/load_test.go for a native submit reaching DispatchOperations with its path value
 source:
   - downstream framework change request 2026-08-11, ask 1
   - decision:client-handler-seams
