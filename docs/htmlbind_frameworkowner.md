@@ -716,6 +716,28 @@ the callee's error, so the route's error writer — `WriteError`, or whatever yo
 `Symbols` point it at — is the hook: map your not-found sentinel with
 `errors.Is` and you are done.
 
+A load calls the callee's Go function directly, so a rule your framework
+enforces around that function elsewhere — an authorization check in a resource
+table, say — does not run on its own. `htmlbind.WithLoadHook` installs a hook
+that every template load of the render consults before its callee:
+
+```go
+htmlbind.RenderChain(w, wrappers, leaf,
+	htmlbind.WithContext(r.Context()),
+	htmlbind.WithLoadHook(func(ctx context.Context, callee string) error {
+		// callee is the qualified function, such as
+		// "example.com/app/resources/users.Get".
+		return authorize(ctx, callee)
+	}))
+```
+
+A refusal is the load's outcome: the callee is not called, and the render fails
+with the same `*htmlbind.LoadError`, now unwrapping to the hook's error, so the
+error writer maps it as it maps any other. It is memoized with the load's
+identity, so a refused identity is asked about once per render. A render
+without the option loads as before. `external` calls do not pass through the
+hook.
+
 ### Naming an operation instead of a handler
 
 `GenerateOptions.ServerActionNames = htmlbind.ActionNamesResolved` lets

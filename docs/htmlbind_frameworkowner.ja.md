@@ -702,6 +702,26 @@ out, err := htmlbind.GenerateModule("page.tb.html", source, htmlbind.GenerateOpt
 `WriteError`、あるいは `Symbols` で差し替えたもの —— がフックです。not found の番兵を
 `errors.Is` で対応付ければ済みます。
 
+load は呼び出し先の Go 関数を直接呼ぶため、フレームワークがほかの経路でその関数の周りに
+課している規則 —— たとえばリソーステーブルでの認可チェック —— はそのままでは走りません。
+`htmlbind.WithLoadHook` は、描画中のすべてのテンプレート load が呼び出し先より先に
+問い合わせるフックを設定します。
+
+```go
+htmlbind.RenderChain(w, wrappers, leaf,
+	htmlbind.WithContext(r.Context()),
+	htmlbind.WithLoadHook(func(ctx context.Context, callee string) error {
+		// callee は "example.com/app/resources/users.Get" のような修飾名です。
+		return authorize(ctx, callee)
+	}))
+```
+
+拒否はその load の結果になります。呼び出し先は呼ばれず、描画は同じ
+`*htmlbind.LoadError` で失敗し、それがフックのエラーを unwrap するので、エラーライターは
+ほかのエラーと同じように対応付けられます。拒否は load の識別子でメモ化されるため、
+拒否された識別子への問い合わせは 1 回の描画につき 1 回です。このオプションのない描画は
+従来どおりに load します。`external` の呼び出しはフックを通りません。
+
 ### ハンドラの代わりにオペレーションを指す
 
 `GenerateOptions.ServerActionNames = htmlbind.ActionNamesResolved` にすると、
