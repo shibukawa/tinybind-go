@@ -789,6 +789,10 @@ only through `load` sets it, because a context-taking external is how loading
 otherwise slips past that; a formatting helper has no use for the context and is
 unaffected. `ContextExternals` is what decides which externals take one.
 
+An `external live` stays allowed, context and all. A live feed is not a one-shot
+read that `load` could replace, and `load` has no live form to rewrite it to, so
+refusing it would only take live rendering out of the page tree.
+
 ## What you have to do yourself
 
 Everything below is a mechanism the module ships and a policy it does not. Each

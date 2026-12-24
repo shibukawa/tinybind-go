@@ -237,6 +237,27 @@ func TestExternalsWithoutContext(t *testing.T) {
 	}
 }
 
+// TestExternalsWithoutContextKeepsLiveExternals: a live feed is not a
+// one-shot read a load could replace, so the option leaves it alone, context
+// and all, while still refusing a plain context-taking external beside it.
+func TestExternalsWithoutContextKeepsLiveExternals(t *testing.T) {
+	source := "external live MemoCount(): int\n\nexport component Page(): html {\n{await count = MemoCount()}<p>{count} memos</p>{fallback}<p>...</p>{/await}\n}"
+	options := htmlbind.GenerateOptions{Package: "pages", ExternalsWithoutContext: true}
+	if _, err := htmlbind.GenerateModule("page.tb.html", []byte(source), options); err != nil {
+		t.Fatalf("a live external was refused: %v", err)
+	}
+	options.ContextExternals = map[string]bool{"MemoCount": true}
+	if _, err := htmlbind.GenerateModule("page.tb.html", []byte(source), options); err != nil {
+		t.Fatalf("a live external named in ContextExternals was refused: %v", err)
+	}
+	source = "external Lookup(id: string): string\n" + source
+	options.ContextExternals["Lookup"] = true
+	_, err := htmlbind.GenerateModule("page.tb.html", []byte(source), options)
+	if err == nil || !strings.Contains(err.Error(), "page.tb.html:1:1: external Lookup takes a context.Context, and this project reads data only through load") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 const operationForm = `export component Page(id: int): html {
 <form server-action="users.retire">
 <input type="hidden" name="id" value={id}>

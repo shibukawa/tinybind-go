@@ -46,8 +46,11 @@ type GenerateOptions struct {
 	// sources, so the template declaration is unchanged either way.
 	ErrorExternals map[string]bool
 	// ExternalsWithoutContext makes an external whose Go implementation takes a
-	// context.Context a generation error, reported at its declaration. A live
-	// external always takes one, so it is refused too.
+	// context.Context a generation error, reported at its declaration.
+	//
+	// An external live stays allowed, context and all, whether or not
+	// ContextExternals names it: a live feed is not a one-shot read a load
+	// could replace, and load has no live form to rewrite it to.
 	//
 	// It is for a framework in which a page reads data only through load, so
 	// that everything a person can see is also readable through whatever else

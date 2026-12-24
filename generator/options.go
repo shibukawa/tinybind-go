@@ -240,7 +240,8 @@ type Options struct {
 	// package does.
 	TemplateLoadResolver htmlbind.LoadResolver `json:"-"`
 	// TemplateExternalsWithoutContext makes an HTML template external whose Go
-	// implementation takes a context.Context a generation error; see
+	// implementation takes a context.Context a generation error (an external
+	// live stays allowed); see
 	// htmlbind.GenerateOptions.ExternalsWithoutContext.
 	TemplateExternalsWithoutContext bool
 	// ConversionCacheDir stores the outcome of each conversion, keyed by what
