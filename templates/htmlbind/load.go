@@ -760,14 +760,16 @@ func (c *compiler) receivedLoads(info *componentInfo) []string {
 	return info.loadReach
 }
 
-// refuseContextExternals is GenerateOptions.ExternalsWithoutContext.
+// refuseContextExternals is GenerateOptions.ExternalsWithoutContext. A live
+// external is exempt, context and all: a feed is not a one-shot read a load
+// could replace.
 func (c *compiler) refuseContextExternals(contextExternals map[string]bool) error {
 	for _, declaration := range c.module.Declarations {
 		external, ok := declaration.(*ExternalDecl)
 		if !ok {
 			continue
 		}
-		if contextExternals[external.Name] || external.Live {
+		if contextExternals[external.Name] && !external.Live {
 			return c.error(external.Pos, "external "+external.Name+" takes a context.Context, and this project reads data only through load; "+
 				"declare a load for what it reads, or drop the context if it only formats")
 		}

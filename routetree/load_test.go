@@ -383,3 +383,30 @@ func Shout(value string) string { return value }
 		t.Fatalf("a context-free external was refused: %v", err)
 	}
 }
+
+// The routetree option keeps an external live, whose Go function always takes
+// the context, because load has no live form to rewrite it to.
+func TestGenerateKeepsALiveExternalWithoutContext(t *testing.T) {
+	files := map[string]string{
+		"page.tb.html": "external live MemoCount(): int\n\nexport component Page(): html {\n{await count = MemoCount()}<p>{count} memos</p>{fallback}<p>...</p>{/await}\n}",
+		"externals.go": `package pages
+
+import (
+	"context"
+	"iter"
+)
+
+func MemoCount(ctx context.Context) iter.Seq2[int, error] {
+	return func(yield func(int, error) bool) {}
+}
+`,
+	}
+	options := GenerateOptions{
+		Config:                  Config{Root: tree(t, files), ImportBase: "example.com/m/pages"},
+		RootPackage:             "pages",
+		ExternalsWithoutContext: true,
+	}
+	if _, err := Generate(options); err != nil {
+		t.Fatalf("a live external was refused: %v", err)
+	}
+}

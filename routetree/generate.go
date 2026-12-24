@@ -150,7 +150,7 @@ type GenerateOptions struct {
 	LoadResolver htmlbind.LoadResolver
 	// ExternalsWithoutContext is [htmlbind.GenerateOptions.ExternalsWithoutContext]
 	// for every template of the tree: an external whose Go implementation takes
-	// a context.Context fails generation.
+	// a context.Context fails generation. An external live stays allowed.
 	ExternalsWithoutContext bool
 	// ServerActionNames is [htmlbind.GenerateOptions.ServerActionNames] for every
 	// template of the tree. With [htmlbind.ActionNamesResolved] a server-action
