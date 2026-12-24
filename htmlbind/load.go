@@ -43,8 +43,23 @@ func (e *LoadError) Unwrap() error { return e.Err }
 //
 // A failure is memoized as well. It ends the render, so there is no second
 // caller to give a fresh attempt to.
+//
+// A LoadHook installed with WithLoadHook runs before the callee. Its refusal is
+// the load's outcome: the callee is not called, and the refusal is memoized and
+// wrapped exactly as the callee's own error would be.
 func Load[T any](ctx context.Context, name, callee, key string, call func(context.Context) (T, error)) (Loaded[T], error) {
 	identity := callee + "\x00" + key
+	hook, _ := ctx.Value(loadHookKey{}).(LoadHook)
+	if hook != nil {
+		inner := call
+		call = func(ctx context.Context) (T, error) {
+			if err := hook(ctx, callee); err != nil {
+				var zero T
+				return zero, err
+			}
+			return inner(ctx)
+		}
+	}
 	memo, _ := ctx.Value(loadMemoKey{}).(*loadMemo)
 	if memo == nil {
 		value, err := call(ctx)
@@ -87,6 +102,51 @@ func Load[T any](ctx context.Context, name, callee, key string, call func(contex
 }
 
 type loadMemoKey struct{}
+
+type loadHookKey struct{}
+
+// LoadHook is consulted by every template load of a render before its callee
+// runs. callee is the string Load receives, the function qualified by its
+// import path, such as "example.com/app/resources/users.Get".
+//
+// Returning an error refuses the load: the callee is not called and the render
+// fails with a *LoadError that unwraps to the returned error, so the route's
+// error writer maps it as it maps the callee's own failures. The refusal is
+// memoized with the load's identity, so a refused identity is asked about once
+// per render.
+//
+// The hook covers template loads only; external calls do not pass through it.
+// It may run from several goroutines at once, since a chain's loads run
+// concurrently.
+type LoadHook func(ctx context.Context, callee string) error
+
+// WithLoadHook installs hook for every template load of the render, including
+// loads made by nested components. A nil hook installs nothing.
+func WithLoadHook(hook LoadHook) Option {
+	return func(o *renderOptions) { o.loadHook = hook }
+}
+
+// withLoads returns ctx prepared for the render's template loads: carrying the
+// options' hook, if any, and a memo when the chain declares loads.
+//
+// A nil ctx stays nil when there is nothing to install, so a render supplied no
+// context can still be told apart from one supplied context.Background.
+func withLoads(ctx context.Context, opts *renderOptions, wrappers []Wrapper, leaf Fragment) context.Context {
+	loads := chainLoads(wrappers, leaf)
+	if opts.loadHook == nil && !loads {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if opts.loadHook != nil {
+		ctx = context.WithValue(ctx, loadHookKey{}, opts.loadHook)
+	}
+	if loads {
+		ctx = withLoadMemo(ctx)
+	}
+	return ctx
+}
 
 // loadMemo is the per-render table of loads already started.
 type loadMemo struct {

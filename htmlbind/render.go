@@ -164,6 +164,8 @@ type renderOptions struct {
 	urlSchemesSet        bool
 	dataURLMediaTypes    []string
 	dataURLMediaTypesSet bool
+	// loadHook is consulted by every template load before its callee runs.
+	loadHook LoadHook
 }
 
 // DefaultBoundaryPrefix names the placeholder element a progressive render
@@ -321,9 +323,7 @@ type pooledRenderer struct {
 var rendererPool = sync.Pool{New: func() any { return new(pooledRenderer) }}
 
 func (pr *pooledRenderer) render(w io.Writer, wrappers []Wrapper, leaf Fragment) error {
-	if chainLoads(wrappers, leaf) {
-		pr.opts.ctx = withLoadMemo(pr.opts.renderContext())
-	}
+	pr.opts.ctx = withLoads(pr.opts.ctx, &pr.opts, wrappers, leaf)
 	composed, head, err := assembleContext(pr.opts.renderContext(), nil, wrappers, leaf)
 	if err != nil {
 		return err
@@ -401,11 +401,8 @@ func renderStreaming(ctx context.Context, w io.Writer, wrappers []Wrapper, leaf 
 // false ends the sequence.
 func streamChain(ctx context.Context, w io.Writer, collect Collector, rendered func() bool, wrappers []Wrapper, leaf Fragment, options []Option) iter.Seq2[Content, error] {
 	return func(yield func(Content, error) bool) {
-		renderCtx := ctx
-		if chainLoads(wrappers, leaf) {
-			renderCtx = withLoadMemo(ctx)
-		}
-		coordinator := newAsyncCoordinator(renderCtx, newRenderOptions(options))
+		opts := newRenderOptions(options)
+		coordinator := newAsyncCoordinator(withLoads(ctx, opts, wrappers, leaf), opts)
 		defer coordinator.stop()
 		if collect != nil {
 			collect.Begin(coordinator.opts.validatorTag)
