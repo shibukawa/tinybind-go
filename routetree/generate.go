@@ -156,6 +156,15 @@ type GenerateOptions struct {
 	// template of the tree. With [htmlbind.ActionNamesResolved] a server-action
 	// may name an operation ID, which ActionResolver alone answers.
 	ServerActionNames htmlbind.ActionNameMode
+	// ContextBinding is the name a template reads its directory context's value
+	// under: the context of the nearest directory at or above the template's
+	// own, so a layout reads the same value on every route it wraps. Empty uses
+	// [DefaultContextBinding]. A template no context covers has no such name.
+	ContextBinding string
+	// ContextResolver answers the Go type of each directory context's value.
+	// Nil type-checks the context's package with the go command, tolerating the
+	// errors a first run's missing generated files cause.
+	ContextResolver ContextResolver
 }
 
 // PageCapabilities is what one page route's templates read and post to, the
@@ -228,11 +237,29 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 	if options.LoadResolver == nil {
 		options.LoadResolver = loadscan.New(tree.Root).Resolve
 	}
-	analysisOptions := []htmlbind.AnalysisOption{
-		htmlbind.WithAnalysisBindings(options.ImplicitBindings),
-		htmlbind.WithAnalysisLoads(options.LoadResolver),
-		htmlbind.WithAnalysisActionNames(options.ServerActionNames),
+	contextName := orDefault(options.ContextBinding, DefaultContextBinding)
+	contextTypes, contextFiles, err := prepareContexts(tree, emitter, options, decoderOut)
+	if err != nil {
+		return Result{}, err
 	}
+	// Each template reads the context of the nearest directory at or above its
+	// own, so its binding table and its own import path are per template.
+	inputsFor := func(relDir, importPath string, contexts []Context) templateInputs {
+		bindings := append([]htmlbind.ImplicitBinding(nil), options.ImplicitBindings...)
+		bindings = append(bindings, contextBinding(contextName, contexts, contextTypes, tree.ImportBase, relDir)...)
+		return templateInputs{bindings: bindings, importPath: importPath}
+	}
+	analysisOptions := func(inputs templateInputs) []htmlbind.AnalysisOption {
+		return []htmlbind.AnalysisOption{
+			htmlbind.WithAnalysisBindings(inputs.bindings),
+			htmlbind.WithAnalysisLoads(options.LoadResolver),
+			htmlbind.WithAnalysisActionNames(options.ServerActionNames),
+			htmlbind.WithAnalysisImportPath(inputs.importPath),
+		}
+	}
+	// readsContext records the templates that read the context binding, so a
+	// route whose own handler runs no context can be refused for them.
+	readsContext := map[string]bool{}
 	// What each compiled template reads and posts to, keyed by its path, so a
 	// route can union its layouts' with its page's.
 	capabilities := map[string]PageCapabilities{}
@@ -267,6 +294,11 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 		}
 	}
 	record := func(path string, compiled htmlbind.Result) {
+		for _, name := range compiled.Bindings {
+			if name == contextName {
+				readsContext[path] = true
+			}
+		}
 		var found PageCapabilities
 		for _, load := range compiled.Loads {
 			found.Loads = append(found.Loads, LoadRef{Name: load.Name, ImportPath: load.ImportPath, Function: load.Function, Template: path})
@@ -312,14 +344,15 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 				continue
 			}
 			seenLayout[layout.RelDir] = true
-			signature, err := LayoutComponent(layout.File, analysisOptions...)
+			inputs := inputsFor(layout.RelDir, layout.ImportPath, route.Contexts)
+			signature, err := LayoutComponent(layout.File, analysisOptions(inputs)...)
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
 			layoutSignatures[layout.RelDir] = signature
 			discoverActions(filepath.Dir(layout.File), layout.RelDir, layout.Package, layout.ImportPath)
-			compiled, err := compileTemplate(layout.File, layout.Package, emitter, actionsByDir[layout.RelDir], options)
+			compiled, err := compileTemplate(layout.File, layout.Package, emitter, actionsByDir[layout.RelDir], options, inputs)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -330,7 +363,8 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 		}
 		discoverActions(route.Dir, route.RelDir, route.Package, route.ImportPath)
 
-		analysis, err := AnalyzeWith(route, emitter.handlerShape(), analysisOptions...)
+		inputs := inputsFor(route.RelDir, route.ImportPath, route.Contexts)
+		analysis, err := AnalyzeWith(route, emitter.handlerShape(), analysisOptions(inputs)...)
 		if err != nil {
 			errs = append(errs, err)
 			// A failed analysis still contributes a placeholder, so route and
@@ -342,7 +376,7 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 
 		pagePath := componentPath(route.PageFile, componentSuffix)
 		if !alreadyEmitted(out, pagePath) {
-			compiled, err := compileTemplate(route.PageFile, route.Package, emitter, actionsByDir[route.RelDir], options)
+			compiled, err := compileTemplate(route.PageFile, route.Package, emitter, actionsByDir[route.RelDir], options, inputs)
 			if err != nil {
 				errs = append(errs, err)
 			} else {
@@ -359,6 +393,8 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 		}
 		out = append(out, Generated{Path: filepath.Join(route.Dir, decoderOut), Source: decoder})
 	}
+	out = append(out, contextFiles...)
+	errs = append(errs, refuseHandlerContextReads(tree, analyses, readsContext, contextName)...)
 
 	if len(errs) > 0 {
 		return Result{}, joinErrors(errs)
@@ -442,7 +478,15 @@ type ScriptAnswers struct {
 	Parameters map[string][]string
 }
 
-func compileTemplate(path, pkg string, emitter *Emitter, actions []Action, options GenerateOptions) (htmlbind.Result, error) {
+// templateInputs are the generation inputs that differ per template: the
+// binding table, which carries the context the template's directory reads, and
+// the template package's own import path.
+type templateInputs struct {
+	bindings   []htmlbind.ImplicitBinding
+	importPath string
+}
+
+func compileTemplate(path, pkg string, emitter *Emitter, actions []Action, options GenerateOptions, inputs templateInputs) (htmlbind.Result, error) {
 	source, err := os.ReadFile(path)
 	if err != nil {
 		return htmlbind.Result{}, err
@@ -464,8 +508,9 @@ func compileTemplate(path, pkg string, emitter *Emitter, actions []Action, optio
 		// The blocks are reported before the compile that consumes the answers,
 		// which is why this parses once more. Only a tree configuring a resolver
 		// pays it.
-		scripts, err := htmlbind.ComponentScripts(path, source, htmlbind.WithAnalysisBindings(options.ImplicitBindings),
-			htmlbind.WithAnalysisLoads(options.LoadResolver), htmlbind.WithAnalysisActionNames(options.ServerActionNames))
+		scripts, err := htmlbind.ComponentScripts(path, source, htmlbind.WithAnalysisBindings(inputs.bindings),
+			htmlbind.WithAnalysisLoads(options.LoadResolver), htmlbind.WithAnalysisActionNames(options.ServerActionNames),
+			htmlbind.WithAnalysisImportPath(inputs.importPath))
 		if err != nil {
 			return htmlbind.Result{}, err
 		}
@@ -491,11 +536,12 @@ func compileTemplate(path, pkg string, emitter *Emitter, actions []Action, optio
 		ContextExternals:          signatures.Context,
 		ErrorExternals:            signatures.Error,
 		ExternalsWithoutContext:   options.ExternalsWithoutContext,
+		ImportPath:                inputs.importPath,
 		LoadResolver:              options.LoadResolver,
 		ServerActionNames:         options.ServerActionNames,
 		DataAttributePrefix:       options.DataAttributePrefix,
 		PublicURLBase:             options.PublicURLBase,
-		ImplicitBindings:          options.ImplicitBindings,
+		ImplicitBindings:          inputs.bindings,
 		Messages:                  options.Messages,
 		MessageContextBinding:     options.MessageContextBinding,
 	})

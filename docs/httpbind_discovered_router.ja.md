@@ -131,6 +131,80 @@ pages/files/rest__/page.tb.html   → GET /files/{rest...}
 そのセグメントが変わったときに再利用できず、それこそが祖先レイアウトを再利用する
 価値そのものだからだ。
 
+## ディレクトリコンテキスト
+
+レイアウトはクロームを描くものです。あるディレクトリとその下のすべてが共有するデータは、
+代わりにコンテキストに置きます。そうすれば、レイアウトなしで描画したページもそのデータを持てます。
+任意のディレクトリの `context.go` に宣言します。
+
+```go
+// pages/orgs/org_/context.go
+package org_
+
+type Org struct {
+	Slug string
+	Name string
+}
+
+func Context(ctx context.Context, route RouteParams) (Org, error) {
+	org, err := store.Org(ctx, route.Org)
+	if err != nil {
+		return Org{}, httpbind.NotFound(httpbind.Problem{Code: "no_org"})
+	}
+	return Org{Slug: org.Slug, Name: org.Name}, nil
+}
+```
+
+`RouteParams` はそのディレクトリ自身のルートパラメータ型、つまりそのディレクトリの
+`DecodeRoute` が返す型です。ページのあるディレクトリには最初からあります。ページのない
+ディレクトリには、生成器がそこ以上の動的セグメントを文字列として持つ `RouteParams` を
+`route_gen.go` に出力します。コンテキストはそのディレクトリ以下のすべてのルートで実行され、
+自分のディレクトリの `DecodeRoute` でデコードしたリクエストを受け取ります。パス値は同じで、
+そのディレクトリのページが宣言するクエリ入力もあれば加わります。
+
+そのファイルで `Context` という名前の関数がこれ以外の形をしていると、期待する形を示す生成エラーに
+なります。`Context` を宣言しない `context.go` はただの Go ファイルです。
+
+**順序。** ルートは祖先のコンテキストを外側から順に実行し、最後に自分のものを実行します。
+どれも描画より前、ロードより前です。各コンテキストは前のものが返した context を受け取るので、
+内側のコンテキストは外側の値を `htmlbind.BindingValue[T](ctx, "<dir>")` で読めます。
+キーは外側のディレクトリのルートルートからの相対パスで、ルートは `""` です。
+
+**エラー。** コンテキストのエラーは、1バイトも書く前に描画を止めます。ロードのエラーと同じく
+ルートのエラーライターを通るので、`httpbind.NotFound` は 404 に、`httpbind.Redirect` は
+リダイレクトになります。
+
+**値の読み方。** テンプレートはディレクトリコンテキストを `context` という名前で読みます。
+名前は `GenerateOptions.ContextBinding` で変えられます。この名前が指すのは、*テンプレート自身の*
+ディレクトリかその上で最も近いディレクトリのコンテキストです。したがってレイアウトは包むどのルートでも
+同じ値を読み、ページは自分を覆う最も深いコンテキストを読みます。
+
+```text
+export component Layout(children: html): html {
+  <nav>{context.Name}</nav><slot required/>
+}
+```
+
+値の型付けはロードの結果と同じです。構造体のフィールドは Go の名前で読み、Go の型と
+テンプレートの型の対応表も同じです。ロードの引数からも読めるので、コンテキストからページの
+データを引けます。
+
+```text
+load projects = projects.List(org: context.Slug)
+```
+
+Go に由来する規則が2つあります。
+
+- ルートのルートパッケージが宣言する型は、ルート自身のテンプレートだけが読めます。ルート
+  パッケージはレジストリを持ち、レジストリはすべてのルートパッケージを import するので、
+  ルートパッケージを import し返すと循環になります。そうした値をルートより下で読むと生成エラーです。
+  型はツリーの外で宣言してください。コンテキストと同じディレクトリで宣言した型なら、その下の
+  どこでも読めます。ルートも自分のテンプレートについては同じ扱いです。
+- 自前の `func Load` が応答する ルートはコンテキストを実行しません。ハンドラが応答全体を所有するからです。
+  そのページテンプレートが `context` を読むと生成エラーです。
+
+`Route.Contexts` は、ルートを覆うコンテキストを外側から順に、`Layouts` と `Capabilities` の隣に並べます。
+
 ## どこに何が出るか
 
 ```
@@ -386,6 +460,31 @@ var Actions = []ActionInfo{
 記述するものであり、HTML ページはそれではないからだ。アクションのエンドポイントも
 同じ理由で入らない。1つのページの実装詳細だからである。どちらかを文書化したい
 フレームワークは、これらのテーブルから自分のアーティファクトとして足す。
+
+## ページだけを描画する
+
+`RenderFragment` は、あるルートのページコンポーネントを、レイアウトもドキュメントシェルもなしで
+writer に描画します。チャットホストの iframe の中など、ブラウザのクロームの外に見せるページのためのものです。
+
+```go
+func RenderFragment(ctx context.Context, w io.Writer, path string, options ...htmlbind.Option) error
+```
+
+`path` はクエリを付けてもよいパスです。ルーターがその GET を照合するのと同じ規則で照合し
+(リテラルのセグメントは `{name}` より、`{name}` はキャッチオールより優先)、ルート自身の
+`DecodeRoute` でデコードします。ルートのコンテキストとロードは、配信されるリクエストと同じく
+`ctx` の下で実行されるので、呼び出し元の身元など `ctx` が運ぶものはそこまで届きます。
+エラーはどれも、何かを書く前に返ります。
+
+- どのルートにも一致しないパス: 404 の `*httpbind.HTTPError`
+- デコード、コンテキスト、ロードの失敗: ページのルートが書くのと同じエラー
+- 自前の `func Load` が応答するルート: `httpbind.ErrNoFragment` を包んだエラー
+
+デコードするリクエストは、`Symbols.FragmentImport` の `Symbols.FragmentRequest` が組み立てます。
+既定はトランスポートのランタイムです。`ErrorImport` と分けてあるので、独自のエラーパッケージを持つ
+フレームワークもそのまま動きます。描画呼び出しは `fragment` ブロック (`routetree.TemplateFragment`)
+で、`render` とは別です。ページを応答の入口に送る `render` の上書きは、ここでは送る応答を持たないからです。
+`Symbols.FragmentRequest` か `Emitter.FragmentFunc` を空にすると、この関数は出力されません。
 
 ## 出力のカスタマイズ
 

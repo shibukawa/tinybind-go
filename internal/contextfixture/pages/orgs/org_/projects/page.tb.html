@@ -1,0 +1,9 @@
+import "github.com/shibukawa/tinybind-go/internal/contextfixture/site"
+
+load greeting = site.Greeting(org: context.Name, user: context.Viewer)
+
+export component Page(org: string, q: string): html {
+  <h1>projects of {context.Slug}</h1>
+  <p class="greeting">{greeting}</p>
+  <p class="query">{q}</p>
+}

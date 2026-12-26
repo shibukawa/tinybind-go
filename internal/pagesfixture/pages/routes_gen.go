@@ -3,6 +3,8 @@
 package pages
 
 import (
+	"context"
+	"io"
 	"net/http"
 
 	"github.com/shibukawa/tinybind-go/htmlbind"
@@ -129,6 +131,89 @@ func NewServeMux(options ...htmlbind.Option) *http.ServeMux {
 	mux := http.NewServeMux()
 	Register(mux, options...)
 	return mux
+}
+
+// RenderFragment renders the route matching path, with its query, as the
+// page component alone: inside no layout and no document shell. It writes to w.
+//
+// The route is matched as the router would match a GET of path and decoded by
+// its own DecodeRoute. Its directory contexts and its loads run under
+// ctx first, as they do for a served request, so a failure in any of them is
+// returned before anything is written. An unknown path is a not-found error,
+// and a route served by its own handler has no page to render alone.
+func RenderFragment(ctx context.Context, w io.Writer, path string, options ...htmlbind.Option) error {
+	request, index, err := httpbind.FragmentRequest(ctx, path, fragmentPaths)
+	if err != nil {
+		return err
+	}
+	_ = request // a tree of nothing but handler routes decodes nothing
+	switch index {
+	case 0:
+		route, err := DecodeRoute(request)
+		if err != nil {
+			return err
+		}
+		_ = route
+		var renderCtx context.Context = ctx
+		params := PageParams{}
+		return htmlbind.Render(w, Page(params), append(options[:len(options):len(options)], htmlbind.WithContext(renderCtx))...)
+	case 1:
+		route, err := about.DecodeRoute(request)
+		if err != nil {
+			return err
+		}
+		_ = route
+		var renderCtx context.Context = ctx
+		params := about.PageParams{
+			Topic: route.Topic,
+			Page:  route.Page,
+			Tag:   route.Tag,
+		}
+		return htmlbind.Render(w, about.Page(params), append(options[:len(options):len(options)], htmlbind.WithContext(renderCtx))...)
+	case 2:
+		route, err := archive.DecodeRoute(request)
+		if err != nil {
+			return err
+		}
+		_ = route
+		var renderCtx context.Context = ctx
+		params := archive.PageParams{}
+		return htmlbind.Render(w, archive.Page(params), append(options[:len(options):len(options)], htmlbind.WithContext(renderCtx))...)
+	case 3:
+		route, err := id_.DecodeRoute(request)
+		if err != nil {
+			return err
+		}
+		_ = route
+		var renderCtx context.Context = ctx
+		params := id_.PageParams{
+			Id: route.ID,
+		}
+		return htmlbind.Render(w, id_.Page(params), append(options[:len(options):len(options)], htmlbind.WithContext(renderCtx))...)
+	case 4:
+		route, err := id_1.DecodeRoute(request)
+		if err != nil {
+			return err
+		}
+		_ = route
+		var renderCtx context.Context = ctx
+		params := id_1.PageParams{
+			Id: route.ID,
+		}
+		return htmlbind.Render(w, id_1.Page(params), append(options[:len(options):len(options)], htmlbind.WithContext(renderCtx))...)
+	}
+	// Unreachable: the index names one of fragmentPaths.
+	return nil
+}
+
+// fragmentPaths are the route paths RenderFragment matches, in the order
+// of its cases.
+var fragmentPaths = []string{
+	"/",
+	"/about",
+	"/archive",
+	"/records/{id}",
+	"/users/{id}",
 }
 
 // Routes lists what the filesystem knows about each route, so a

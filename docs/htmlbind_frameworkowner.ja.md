@@ -780,7 +780,14 @@ registry を描画する前にそれを埋めます。`Emitter.Registry` を直�
 ルートを持ちます(レイアウトが先)。load(`Loads`、それぞれ import パスと関数名付き)、
 フォームが POST するオペレーション ID(`Actions`)、そのフォームとフィールド(`Forms`)です。
 無効化、エージェントのツール一覧、リソースの JSON への `<link rel="alternate">` はここから
-組み立てます。
+組み立てます。その隣の `Contexts` は、ルートを覆うディレクトリコンテキストを外側から順に並べます。
+[httpbind_discovered_router.ja.md](httpbind_discovered_router.ja.md) を参照してください。
+
+そのコンテキストをテンプレートに届けるのが、型付きの暗黙バインディング (`ImplicitBinding.Value`) です。
+これはスコープにある名前で、値は Go の値です。ロードの結果と同じく `GoType` の記述から型付けされ、
+描画時に render context から読まれます。値は `htmlbind.WithBindingValue` が `Value.Key` の下に
+置いたものです。`GenerateOptions.ImportPath` を設定すると、テンプレート自身のパッケージで宣言された
+型は修飾なしで書かれます。`@cache` コンポーネントが到達できるのはスカラーのものだけです。
 
 ### データ読み込みを external から締め出す
 

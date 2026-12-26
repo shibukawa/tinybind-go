@@ -800,7 +800,17 @@ direct `Emitter.Registry` caller fills them itself.
 its compiled templates, layouts first: the loads (`Loads`, each with its import
 path and function), the operation IDs its forms post to (`Actions`), and those
 forms with their fields (`Forms`). That is what invalidation, an agent's tool
-list, and a `<link rel="alternate">` to a resource's JSON are built from.
+list, and a `<link rel="alternate">` to a resource's JSON are built from. Beside
+it, `Contexts` lists the directory contexts covering the route, outermost first;
+see [httpbind_discovered_router.md](httpbind_discovered_router.md).
+
+A typed implicit binding (`ImplicitBinding.Value`) is how those contexts reach a
+template. It is a name in scope whose value is a Go value, typed from a
+`GoType` description the way a load's result is, and read at render time from
+the render context, where `htmlbind.WithBindingValue` put it under
+`Value.Key`. Set `GenerateOptions.ImportPath` so a type declared in the
+template's own package is spelled without a qualifier. A `@cache` component may
+reach only a scalar one.
 
 ### Keeping data loading out of externals
 

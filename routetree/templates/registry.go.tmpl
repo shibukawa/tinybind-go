@@ -40,6 +40,56 @@ func {{ .MuxFunc }}(options ...{{ .Symbols.RuntimeAlias }}.Option) {{ .Symbols.M
 }
 {{ end }}
 
+{{- if .FragmentFunc }}
+// {{ .FragmentFunc }} renders the route matching path, with its query, as the
+// page component alone: inside no layout and no document shell. It writes to w.
+//
+// The route is matched as the router would match a GET of path and decoded by
+// its own {{ .DecodeFunc }}. Its directory contexts and its loads run under
+// ctx first, as they do for a served request, so a failure in any of them is
+// returned before anything is written. An unknown path is a not-found error,
+// and a route served by its own handler has no page to render alone.
+func {{ .FragmentFunc }}(ctx context.Context, w io.Writer, path string, options ...{{ .Symbols.RuntimeAlias }}.Option) error {
+	request, index, err := {{ .FragmentAlias }}.{{ .Symbols.FragmentRequest }}(ctx, path, fragmentPaths)
+	if err != nil {
+		return err
+	}
+	_ = request // a tree of nothing but handler routes decodes nothing
+	switch index {
+{{- range $i, $r := .Routes }}
+	case {{ $i }}:
+{{- if $r.Raw }}
+		return {{ $.FragmentAlias }}.{{ $.Symbols.NoFragment }}({{ $r.Pattern | quote }})
+{{- else }}
+		route, err := {{ $r.Selector }}{{ $.DecodeFunc }}(request)
+		if err != nil {
+			return err
+		}
+		_ = route
+		var renderCtx context.Context = ctx
+{{- template "contexts" dict "Route" $r "Top" $ "Request" "request" "Fail" "return err" }}
+		params := {{ $r.Selector }}PageParams{
+{{- range $r.PageFields }}
+			{{ .Field }}: {{ .From }},
+{{- end }}
+		}
+		return {{ template "fragment" ($.Fragment $r) }}
+{{- end }}
+{{- end }}
+	}
+	// Unreachable: the index names one of fragmentPaths.
+	return nil
+}
+
+// fragmentPaths are the route paths {{ .FragmentFunc }} matches, in the order
+// of its cases.
+var fragmentPaths = []string{
+{{- range .Routes }}
+	{{ .Path | quote }},
+{{- end }}
+}
+{{ end }}
+
 // {{ .TableVar }} lists what the filesystem knows about each route, so a
 // framework can build a sitemap or an inspector without a metadata format.
 //
@@ -109,6 +159,10 @@ func({{ $t.Symbols.HandlerParams }}) {
 			return
 		}
 		_ = route // a route with no dynamic segment and no query input reads nothing
+{{- if $r.Contexts }}
+		var renderCtx context.Context = {{ $t.Symbols.ContextOf $t.Symbols.Request }}
+{{- template "contexts" dict "Route" $r "Top" $t "Request" $t.Symbols.Request "Fail" $t.HandlerFail }}
+{{- end }}
 		params := {{ $r.Selector }}PageParams{
 {{- range $r.PageFields }}
 			{{ .Field }}: {{ .From }},
@@ -160,6 +214,31 @@ func({{ $t.Symbols.HandlerParams }}) {
 {{- end }}
 		}
 	}
+{{- end }}
+
+{{- /*
+contexts runs a route's directory contexts outermost first, each with its own
+directory's decoded route params, and carries every value forward in renderCtx
+for the templates to read. Fail is what a failure does: a handler writes it, and
+a fragment returns it.
+*/ -}}
+{{- define "contexts" }}
+{{- $r := .Route }}{{- $t := .Top }}{{- $fail := .Fail }}{{- $request := .Request }}
+{{- range $i, $c := $r.Contexts }}
+{{- if $c.Own }}
+		contextValue{{ $i }}, err := {{ $c.Selector }}Context(renderCtx, route)
+{{- else }}
+		contextRoute{{ $i }}, err := {{ $c.Selector }}{{ $t.DecodeFunc }}({{ $request }})
+		if err != nil {
+			{{ $fail }}
+		}
+		contextValue{{ $i }}, err := {{ $c.Selector }}Context(renderCtx, contextRoute{{ $i }})
+{{- end }}
+		if err != nil {
+			{{ $fail }}
+		}
+		renderCtx = {{ $t.BindingAlias }}.WithBindingValue(renderCtx, {{ $c.Key | quote }}, contextValue{{ $i }})
+{{- end }}
 {{- end }}
 
 {{- define "imports" }}

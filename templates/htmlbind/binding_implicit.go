@@ -2,6 +2,7 @@ package htmlbind
 
 import (
 	"fmt"
+	"strconv"
 	"unicode"
 	"unicode/utf8"
 )
@@ -49,6 +50,36 @@ type ImplicitBinding struct {
 	// request header must declare that header or nothing downstream can cache
 	// the page correctly. See .knowledge decision:implicit-binding-cache-identity.
 	VaryAxis string
+	// Value, when set, makes this a typed binding: its value is a Go value a
+	// template reads the way it reads a load's result, fields and all, rather
+	// than a string a provider returns. Provider is then unused.
+	//
+	// It is how a framework hands every template of a subtree one value it
+	// computed before the render, such as a route tree's directory context. The
+	// value travels in the render context, put there with
+	// htmlbind.WithBindingValue under Value.Key, and the generated read is
+	// htmlbind.BindingValue for the Go type Value describes.
+	Value *BindingValue
+}
+
+// BindingValue describes the Go value behind a typed [ImplicitBinding].
+type BindingValue struct {
+	// Key is what the value is stored under in the render context. Two typed
+	// bindings of one render that share a key read the same value.
+	Key string
+	// Type is the value's Go type, and Structs describes every named struct it
+	// reaches, keyed by [GoType.Key], exactly as [LoadFunc] describes a load's
+	// result.
+	Type    GoType
+	Structs map[string]GoStruct
+	// Refusal, when set, is why no template given this binding can read it. A
+	// read is a generation error carrying it, and nothing about the type is
+	// registered, so a template that does not read the binding imports nothing
+	// for it.
+	//
+	// It is for a value whose Go type the template's package cannot import,
+	// which only the caller can know.
+	Refusal string
 }
 
 // BindingProvider names the Go function behind an implicit binding, on the same
@@ -82,6 +113,7 @@ type BindingProvider struct {
 type AnalysisOption func(*analysisOptions)
 
 type analysisOptions struct {
+	importPath  string
 	bindings    []ImplicitBinding
 	loads       LoadResolver
 	actionNames ActionNameMode
@@ -109,6 +141,14 @@ func (c *compiler) applyAnalysisInputs(options []AnalysisOption) {
 	}
 	c.loadResolver = resolved.loads
 	c.actionNames = resolved.actionNames
+	c.importPath = resolved.importPath
+}
+
+// WithAnalysisImportPath supplies [GenerateOptions.ImportPath], so an analysis
+// entry point spells a Go type of the template's own package as generation
+// will.
+func WithAnalysisImportPath(importPath string) AnalysisOption {
+	return func(o *analysisOptions) { o.importPath = importPath }
 }
 
 // WithAnalysisBindings supplies the same list [GenerateOptions.ImplicitBindings]
@@ -149,10 +189,17 @@ func normalizeImplicitBindings(bindings []ImplicitBinding) (*bindingSet, error) 
 		if !isLowerCamelName(binding.Name) {
 			return nil, fmt.Errorf("implicit binding %q must be a lowerCamelCase identifier", binding.Name)
 		}
-		if binding.PathSegment && !bindingIsString(binding) {
+		if binding.Value != nil {
+			if binding.PathSegment {
+				return nil, fmt.Errorf("implicit binding %q carries a typed value, so it cannot be a path segment", binding.Name)
+			}
+			if binding.Value.Refusal == "" && binding.Value.Type.Kind == "" {
+				return nil, fmt.Errorf("implicit binding %q carries a typed value with no type", binding.Name)
+			}
+		} else if binding.PathSegment && !bindingIsString(binding) {
 			return nil, fmt.Errorf("implicit binding %q is a path segment, so its provider must return a string", binding.Name)
 		}
-		if binding.Provider.Name == "" {
+		if binding.Value == nil && binding.Provider.Name == "" {
 			return nil, fmt.Errorf("implicit binding %q has no provider function", binding.Name)
 		}
 		if _, duplicate := set.byName[binding.Name]; duplicate {
@@ -205,11 +252,18 @@ func bindingAlias(provider BindingProvider) string {
 
 // bindingIsString reports whether a binding may be interpolated into markup.
 func bindingIsString(binding ImplicitBinding) bool {
+	if binding.Value != nil {
+		return false
+	}
 	return binding.Provider.Result == "" || binding.Provider.Result == "string"
 }
 
 // bindingCall is the Go expression reading a binding at render time.
-func bindingCall(binding ImplicitBinding) string {
+func (c *compiler) bindingCall(binding ImplicitBinding) string {
+	if binding.Value != nil {
+		return "htmlbind.BindingValue[" + goType(c.typedBindings[binding.Name].t) + "](" + contextIdent + ", " +
+			strconv.Quote(binding.Value.Key) + ")"
+	}
 	call := binding.Provider.Name
 	if alias := bindingAlias(binding.Provider); alias != "" {
 		call = alias + "." + binding.Provider.Name
@@ -225,7 +279,7 @@ func (e *goEmitter) collectBindingImports() map[string]string {
 	for _, info := range e.c.components {
 		for _, name := range info.bindings {
 			binding, ok := e.c.bindings.lookup(name)
-			if !ok || binding.Provider.Package == "" {
+			if !ok || binding.Value != nil || binding.Provider.Package == "" {
 				continue
 			}
 			imports[binding.Provider.Package] = bindingAlias(binding.Provider)
@@ -346,6 +400,67 @@ func (c *compiler) transitiveBindings(name string) []string {
 	for _, declared := range c.bindings.order {
 		if reached[declared] {
 			out = append(out, declared)
+		}
+	}
+	return out
+}
+
+// typedBinding is one typed binding resolved against this module: the template
+// type a read yields, or why none can.
+type typedBinding struct {
+	t      valueType
+	reason string
+}
+
+// registerTypedBindings resolves every typed binding's Go type into the
+// module's records, the way registerLoads resolves a load's result. It runs at
+// the same point, so a component parameter may name a struct the value carries.
+func (c *compiler) registerTypedBindings() error {
+	if c.bindings == nil {
+		return nil
+	}
+	for _, name := range c.bindings.order {
+		binding := c.bindings.byName[name]
+		if binding.Value == nil {
+			continue
+		}
+		if c.typedBindings == nil {
+			c.typedBindings = map[string]typedBinding{}
+		}
+		if binding.Value.Refusal != "" {
+			c.typedBindings[name] = typedBinding{reason: binding.Value.Refusal}
+			continue
+		}
+		ref, reason := c.foreignRef(LoadFunc{Structs: binding.Value.Structs}, binding.Value.Type)
+		if reason != "" {
+			c.typedBindings[name] = typedBinding{reason: "its value is " + binding.Value.Type.describe() +
+				", which a template cannot read (" + reason + ")"}
+			continue
+		}
+		t, err := c.resolveType(ref)
+		if err != nil {
+			return err
+		}
+		c.typedBindings[name] = typedBinding{t: t}
+	}
+	return nil
+}
+
+// readBindings lists the implicit bindings any component of the module reads,
+// in declaration order, for [Result.Bindings].
+func (c *compiler) readBindings() []string {
+	read := map[string]bool{}
+	for _, info := range c.components {
+		for _, name := range info.bindings {
+			read[name] = true
+		}
+	}
+	var out []string
+	if c.bindings != nil {
+		for _, name := range c.bindings.order {
+			if read[name] {
+				out = append(out, name)
+			}
 		}
 	}
 	return out

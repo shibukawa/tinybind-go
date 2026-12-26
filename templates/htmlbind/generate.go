@@ -58,6 +58,11 @@ type GenerateOptions struct {
 	// data loading gets around that; a formatting helper has no use for one and
 	// is unaffected. ContextExternals is what decides which externals take one.
 	ExternalsWithoutContext bool
+	// ImportPath is the Go import path of the generated package. Empty treats
+	// every Go type a load or a typed binding carries as another package's; set,
+	// a type declared in this package is spelled without a qualifier, which is
+	// what lets a template read a value of its own package's type.
+	ImportPath string
 	// LoadResolver answers the Go signature of the function each load calls.
 	// A template declaring a load needs one; a template declaring none never
 	// calls it. See [LoadResolver].
@@ -277,6 +282,9 @@ type Result struct {
 	// value [ComponentScripts] returns. It is reported here so a caller that
 	// already compiled need not parse a second time.
 	ComponentScripts []ComponentScript
+	// Bindings are the implicit bindings any component of this module reads, in
+	// the order GenerateOptions.ImplicitBindings declares them.
+	Bindings []string
 }
 
 // Generate compiles an HTML template module to Go, discarding the extracted
@@ -354,9 +362,11 @@ func GenerateModule(filename string, source []byte, options GenerateOptions) (Re
 	compiler.errorExternals = options.ErrorExternals
 	compiler.loadResolver = options.LoadResolver
 	compiler.actionNames = options.ServerActionNames
+	compiler.importPath = options.ImportPath
 	if err := compiler.analyze(); err != nil {
 		return Result{}, err
 	}
+	result.Bindings = compiler.readBindings()
 	if options.ExternalsWithoutContext {
 		if err := compiler.refuseContextExternals(options.ContextExternals); err != nil {
 			return Result{}, err

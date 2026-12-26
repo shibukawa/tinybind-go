@@ -171,7 +171,7 @@ func stripPositions(value any) any {
 		out := make(map[string]any, len(v))
 		for key, item := range v {
 			switch key {
-			case "pos", "errorPos", "comments":
+			case "pos", "errorPos", "callPos", "comments":
 				continue
 			}
 			out[key] = stripPositions(item)

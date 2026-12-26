@@ -1,0 +1,4 @@
+export component Layout(children: html): html {
+  <header>signed in as {context.User}</header>
+  <div id="shell"><slot required/></div>
+}

@@ -320,6 +320,11 @@ type compiler struct {
 	// record and field, so reading one names the reason rather than claiming it
 	// does not exist.
 	hiddenFields map[string]string
+	// typedBindings are the typed implicit bindings resolved for this module,
+	// and importPath is the generated package's own import path, so a Go type
+	// declared there is spelled without a qualifier.
+	typedBindings map[string]typedBinding
+	importPath    string
 }
 
 type CompileError struct {
@@ -374,6 +379,9 @@ func (c *compiler) analyze() error {
 		}
 	}
 	if err := c.registerLoads(); err != nil {
+		return err
+	}
+	if err := c.registerTypedBindings(); err != nil {
 		return err
 	}
 	for _, declaration := range c.module.Declarations {
@@ -1960,6 +1968,16 @@ func (c *compiler) infer(expr Expr, scope map[string]valueType) (valueType, erro
 			// An embedder-declared name is in every template's scope, which is
 			// the whole point: it is not threaded through a parameter list. See
 			// .knowledge requirement:embedder-implicit-bindings.
+			if binding.Value != nil {
+				typed := c.typedBindings[expr.Name]
+				if typed.reason != "" {
+					err = c.error(expr.Pos, "implicit binding "+expr.Name+" cannot be read here: "+typed.reason)
+					break
+				}
+				c.recordBindingRead(expr.Name)
+				result = typed.t
+				break
+			}
 			if !bindingIsString(binding) {
 				err = c.error(expr.Pos, "implicit binding "+expr.Name+" returns "+binding.Provider.Result+
 					" and cannot be written into markup; it carries a value this module has no escaping rule for")

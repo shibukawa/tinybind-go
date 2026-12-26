@@ -26,6 +26,7 @@ const (
 	DefaultLayoutFile   = "layout.tb.html"
 	DefaultDocumentFile = "document.tb.html"
 	DefaultLogicFile    = "page.go"
+	DefaultContextFile  = "context.go"
 	DefaultRootDir      = "pages"
 )
 
@@ -79,6 +80,26 @@ type Layout struct {
 	Params []Segment
 }
 
+// Context is one directory context covering a page: an exported func Context
+// in the directory's context file, which runs before the page renders and whose
+// value the templates of that directory and every one below it read.
+type Context struct {
+	// RelDir is the context's directory relative to the route root, using
+	// slashes. The root context has an empty RelDir.
+	RelDir string
+	// Dir is the absolute directory, and File the absolute path of the file
+	// declaring func Context.
+	Dir  string
+	File string
+	// Package is the Go package name of the directory.
+	Package string
+	// ImportPath is the Go import path of the directory. It is empty unless
+	// Config.ImportBase was set.
+	ImportPath string
+	// Params are the dynamic segments in scope at this level, outermost first.
+	Params []Segment
+}
+
 // Route is one discovered page.
 type Route struct {
 	// RelDir is the page directory relative to the route root, using slashes.
@@ -103,6 +124,10 @@ type Route struct {
 	Params []Segment
 	// Layouts are the ancestor layouts, outermost first.
 	Layouts []Layout
+	// Contexts are the directory contexts covering the page, outermost first:
+	// every ancestor directory's, then the page directory's own. They run in
+	// this order before anything renders.
+	Contexts []Context
 	// Capabilities is what the route's templates read and post to. Discovery
 	// leaves it empty; [GenerateTree] fills it in [Result.Routes], because only
 	// compiling the templates can answer it.
@@ -179,6 +204,14 @@ func (t *Tree) Packages() []Package {
 		out = append(out, pkg)
 	}
 	for _, route := range t.Routes {
+		for _, context := range route.Contexts {
+			add(Package{
+				RelDir:     context.RelDir,
+				Dir:        context.Dir,
+				Name:       context.Package,
+				ImportPath: context.ImportPath,
+			})
+		}
 		for _, layout := range route.Layouts {
 			add(Package{
 				RelDir:     layout.RelDir,
@@ -211,12 +244,13 @@ type Config struct {
 	// because the route root's position inside its module is not visible from
 	// the directory alone.
 	ImportBase string
-	// PageFile, LayoutFile, DocumentFile, and LogicFile override the reserved
-	// names. Empty values use the defaults.
+	// PageFile, LayoutFile, DocumentFile, LogicFile, and ContextFile override
+	// the reserved names. Empty values use the defaults.
 	PageFile     string
 	LayoutFile   string
 	DocumentFile string
 	LogicFile    string
+	ContextFile  string
 }
 
 func (c Config) withDefaults() Config {
@@ -234,6 +268,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.LogicFile == "" {
 		c.LogicFile = DefaultLogicFile
+	}
+	if c.ContextFile == "" {
+		c.ContextFile = DefaultContextFile
 	}
 	return c
 }
@@ -273,7 +310,7 @@ func Discover(cfg Config) (*Tree, error) {
 	}
 
 	walker := &walker{cfg: cfg, root: root, tree: tree}
-	walker.walk(root, "", nil, nil)
+	walker.walk(root, "", nil, nil, nil)
 	walker.checkDuplicates()
 
 	sort.Slice(tree.Routes, func(i, j int) bool { return tree.Routes[i].Path < tree.Routes[j].Path })
@@ -294,10 +331,26 @@ func (w *walker) fail(path, format string, args ...any) {
 	w.errs = append(w.errs, &Error{Path: path, Message: fmt.Sprintf(format, args...)})
 }
 
-// walk visits one directory. segments and layouts carry the chain accumulated
-// from the route root, and both are copied before being extended so sibling
-// branches never share backing arrays.
-func (w *walker) walk(dir, relDir string, segments []Segment, layouts []Layout) {
+// walk visits one directory. segments, layouts, and contexts carry the chain
+// accumulated from the route root, and each is copied before being extended so
+// sibling branches never share backing arrays.
+func (w *walker) walk(dir, relDir string, segments []Segment, layouts []Layout, contexts []Context) {
+	if contextPath := filepath.Join(dir, w.cfg.ContextFile); fileExists(contextPath) {
+		declares, err := declaresFunc(contextPath, ContextFuncName)
+		if err != nil {
+			w.errs = append(w.errs, err)
+		} else if declares {
+			contexts = appendCopy(contexts, Context{
+				RelDir:     relDir,
+				Dir:        dir,
+				File:       contextPath,
+				Package:    PackageName(dirBase(dir, w.root)),
+				ImportPath: joinImport(w.cfg.ImportBase, relDir),
+				Params:     params(segments),
+			})
+		}
+	}
+
 	if layoutPath := filepath.Join(dir, w.cfg.LayoutFile); fileExists(layoutPath) {
 		layouts = appendCopy(layouts, Layout{
 			RelDir:     relDir,
@@ -319,6 +372,7 @@ func (w *walker) walk(dir, relDir string, segments []Segment, layouts []Layout) 
 			Segments:   segments,
 			Params:     params(segments),
 			Layouts:    layouts,
+			Contexts:   contexts,
 		}
 		if logicPath := filepath.Join(dir, w.cfg.LogicFile); fileExists(logicPath) {
 			route.LogicFile = logicPath
@@ -372,7 +426,7 @@ func (w *walker) walk(dir, relDir string, segments []Segment, layouts []Layout) 
 				continue
 			}
 		}
-		w.walk(childDir, joinRel(relDir, name), appendCopy(segments, segment), layouts)
+		w.walk(childDir, joinRel(relDir, name), appendCopy(segments, segment), layouts, contexts)
 	}
 }
 

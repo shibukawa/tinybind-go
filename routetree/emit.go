@@ -162,6 +162,19 @@ type Symbols struct {
 	// composer calls.
 	RuntimeImport string
 	RuntimeAlias  string
+	// FragmentImport and FragmentAlias name the package the generated
+	// RenderFragment builds its request with, and FragmentRequest and
+	// NoFragment are selectors on it: building the request a route decodes from
+	// a path, and the error a route served by its own handler answers. Empty
+	// FragmentRequest omits RenderFragment.
+	//
+	// They are apart from ErrorImport so a framework supplying its own error
+	// package keeps the transport runtime's request builder. The request has to
+	// be the type DecodeRoute reads, which is the transport's.
+	FragmentImport  string
+	FragmentAlias   string
+	FragmentRequest string
+	NoFragment      string
 }
 
 // DefaultSymbols targets the httpbind runtime this module ships.
@@ -189,6 +202,11 @@ func DefaultSymbols() Symbols {
 		StrconvAlias:   "strconv",
 		RuntimeImport:  modulePath + "/htmlbind",
 		RuntimeAlias:   "htmlbind",
+
+		FragmentImport:  defaultErrorImport,
+		FragmentAlias:   "httpbind",
+		FragmentRequest: "FragmentRequest",
+		NoFragment:      "NoFragment",
 	}
 }
 
@@ -234,6 +252,7 @@ func FastHTTPSymbols(transportImport string) Symbols {
 	symbols.Request = "ctx"
 	symbols.RequestIsContext = true
 	symbols.ErrorImport = defaultFastHTTPRuntime
+	symbols.FragmentImport = defaultFastHTTPRuntime
 	return symbols
 }
 
@@ -343,6 +362,9 @@ type Emitter struct {
 	RegisterFunc string
 	MuxFunc      string
 	TableVar     string
+	// FragmentFunc names the generated function rendering a route's page
+	// alone, outside any response. Empty omits it.
+	FragmentFunc string
 	// RenderWriterType is the writer the generated composer takes. Empty uses
 	// [DefaultRenderWriterType], which is what keeps a rung 3 handler free to
 	// render into a buffer. It must be qualified by io, by Symbols.HTTPAlias, or
@@ -414,6 +436,7 @@ func NewEmitter() *Emitter {
 		RenderWriterType: DefaultRenderWriterType,
 		RegisterFunc:     RegisterFunc,
 		MuxFunc:          MuxFunc,
+		FragmentFunc:     FragmentFunc,
 		TableVar:         TableVar,
 		ActionPrefix:     DefaultActionPrefix,
 		ActionTableVar:   ActionTableVar,

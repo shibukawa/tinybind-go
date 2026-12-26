@@ -200,11 +200,15 @@ func TestRegistryRepointsSymbols(t *testing.T) {
 	// The failure entry is a name like the error constructors beside it, so a
 	// framework spelling it WriteProblem needs no template of its own.
 	e.Symbols.WriteError = "WriteProblem"
+	// The fragment request builder has an import of its own, so a framework
+	// repointing only its errors keeps the transport's builder; repointing
+	// everything means naming it too.
+	e.Symbols.FragmentImport = "example.com/fw/web"
 
 	home, analysis := templateOnly("/", "", "pages", "example.com/m/pages", nil, nil)
 	source := registry(t, e, &Tree{Routes: []Route{home}}, []Analysis{analysis}, nil)
 
-	mustContain(t, source, "render.Render(w,", "web.WriteProblem(w, r, err)")
+	mustContain(t, source, "render.Render(w,", "web.WriteProblem(w, r, err)", "web.FragmentRequest(ctx, path, fragmentPaths)")
 	if strings.Contains(source, "htmlbind.") || strings.Contains(source, "httpbind.") {
 		t.Errorf("default runtime still referenced:\n%s", source)
 	}

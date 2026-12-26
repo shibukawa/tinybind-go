@@ -14,3 +14,14 @@ caller still decides what a failure does.
 {{ .Symbols.RuntimeAlias }}.Render({{ .Writer }}, {{ .Leaf }}{{ with $options }}, {{ . }}...{{ end }})
 {{- end -}}
 {{- end }}
+
+
+{{- /*
+fragment writes the render call of the generated RenderFragment: the page alone,
+under the context the route's directory contexts returned. It is its own block
+because a "render" override sending a page through a response entry has no
+response to send a fragment to.
+*/ -}}
+{{- define "fragment" -}}
+{{ .Symbols.RuntimeAlias }}.Render({{ .Writer }}, {{ .Leaf }}{{ with .RenderOptions }}, {{ . }}...{{ end }})
+{{- end }}

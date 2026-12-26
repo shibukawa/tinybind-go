@@ -1,0 +1,4 @@
+export component Layout(children: html): html {
+  <nav>{context.Name} for {context.Viewer}</nav>
+  <section><slot required/></section>
+}
