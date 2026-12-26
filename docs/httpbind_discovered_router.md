@@ -136,6 +136,86 @@ It may read only the dynamic segments at or above its own directory. A layout at
 depends on a deeper segment cannot be reused when that segment changes — which is
 the property that makes an ancestor layout worth reusing at all.
 
+## Directory contexts
+
+A layout draws chrome. Data that a directory and everything below it share
+belongs in a context instead, so a page rendered without its layouts still has
+it. Declare one in `context.go` in any directory:
+
+```go
+// pages/orgs/org_/context.go
+package org_
+
+type Org struct {
+	Slug string
+	Name string
+}
+
+func Context(ctx context.Context, route RouteParams) (Org, error) {
+	org, err := store.Org(ctx, route.Org)
+	if err != nil {
+		return Org{}, httpbind.NotFound(httpbind.Problem{Code: "no_org"})
+	}
+	return Org{Slug: org.Slug, Name: org.Name}, nil
+}
+```
+
+`RouteParams` is the directory's own route params type, the one its
+`DecodeRoute` produces. A directory with a page already has one. For a directory
+with no page the generator emits `route_gen.go` holding a `RouteParams` with the
+dynamic segments at or above it, as strings. A context runs for every route
+below its directory, and it gets the request decoded by its own directory's
+`DecodeRoute`: the same path values, plus any query inputs that directory's page
+declares.
+
+Any other shape of a function named `Context` in that file is a generation error
+that names the expected one. A `context.go` declaring no `Context` is an ordinary
+Go file.
+
+**Order.** A route runs its ancestors' contexts outermost first, then its own,
+before anything renders and before its loads run. Each context gets the context
+the previous one returned, so an inner one can read an outer value with
+`htmlbind.BindingValue[T](ctx, "<dir>")`. The key is the outer directory relative
+to the route root, and `""` is the root.
+
+**Errors.** A context's error stops the render before any byte is written. It
+goes through the route's error writer, as a load's error does, so
+`httpbind.NotFound` is a 404 and `httpbind.Redirect` is a redirect.
+
+**Reading the value.** A template reads its directory context under the name
+`context`. `GenerateOptions.ContextBinding` renames it. The name means the
+context of the nearest directory at or above the *template's own* directory, so
+a layout reads the same value on every route it wraps, and a page reads the
+deepest context that covers it:
+
+```text
+export component Layout(children: html): html {
+  <nav>{context.Name}</nav><slot required/>
+}
+```
+
+The value is typed like a load's result: struct fields by their Go names, with
+the same Go-to-template type table. A load's arguments may read it, which is how
+a context feeds the page's data:
+
+```text
+load projects = projects.List(org: context.Slug)
+```
+
+Two rules come from Go:
+
+- A type the route root package declares can be read only by the root's own
+  templates. The root package holds the registry, and the registry imports every
+  route package, so a route package importing the root is a cycle. Reading such a
+  value below the root is a generation error. Declare the type outside the tree
+  instead. A type declared in the context's own directory is fine everywhere
+  below it, and the root has the same exemption for its own templates.
+- A route served by its own `func Load` runs no context, because the handler owns
+  the whole response. Its page template reading `context` is a generation error.
+
+`Route.Contexts` lists the contexts covering a route, outermost first, beside
+`Layouts` and `Capabilities`.
+
 ## What lands where
 
 ```
@@ -145,7 +225,7 @@ pages/                       ← Config.Root, default "pages"
 ├── page.tb.html
 ├── page_gen.go              ← compiled Page component
 ├── route_gen.go             ← RouteParams + DecodeRoute for "/"
-├── routes_gen.go            ← Register, NewServeMux, Routes, Actions
+├── routes_gen.go            ← Register, NewServeMux, RenderFragment, Routes, Actions
 └── users/id_/
     ├── page.tb.html
     ├── page.go              ← optional func Load, plus any server actions
@@ -397,6 +477,35 @@ document, because OpenAPI describes a published API contract and an HTML page is
 not one; action endpoints stay out for the same reason, being implementation
 details of one page. If your framework wants either documented, it adds them from
 these tables through its own artifacts.
+
+## Rendering a page alone
+
+`RenderFragment` renders one route's page component into a writer, with no
+layout and no document shell. It is for a page shown outside the browser's
+chrome, such as inside a chat host's iframe:
+
+```go
+func RenderFragment(ctx context.Context, w io.Writer, path string, options ...htmlbind.Option) error
+```
+
+`path` is a path with an optional query. It is matched the way the router would
+match a GET of it (a literal segment beats a `{name}`, which beats a catch-all)
+and decoded by the route's own `DecodeRoute`. The route's contexts and loads run
+under `ctx`, as they do for a served request, so anything `ctx` carries, such as
+the caller's identity, reaches them. Every error comes back before anything is
+written:
+
+- a path no route matches: a 404 `*httpbind.HTTPError`
+- a decode, context or load failure: the same error the page route would write
+- a route served by its own `func Load`: an error wrapping `httpbind.ErrNoFragment`
+
+The request it decodes is built by `Symbols.FragmentRequest` on
+`Symbols.FragmentImport`, which defaults to the transport runtime. This is kept
+apart from `ErrorImport` so a framework with its own error package keeps
+working. The render call is the `fragment` block (`routetree.TemplateFragment`),
+apart from `render`, because a `render` override that sends the page through a
+response entry has no response here. An empty `Symbols.FragmentRequest` or
+`Emitter.FragmentFunc` omits the function.
 
 ## Customizing the output
 

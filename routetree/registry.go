@@ -13,10 +13,22 @@ import (
 // ServeMux. Pass it to [Emitter.Parse] to replace the emitted shape.
 const TemplateRegistry = "registry"
 
+// TemplateFragment is the name of the block that writes the render call of the
+// generated RenderFragment. Its data is a [RenderCall] with no request and no
+// wrappers, because a fragment is the page alone and has no response. It is a
+// block of its own, apart from [TemplateRender], because an override sending a
+// page through a framework's response entry cannot serve a fragment.
+const TemplateFragment = "fragment"
+
+// bindingRuntimeImport is the runtime package declaring WithBindingValue,
+// which a handler running directory contexts calls whatever runtime renders.
+const bindingRuntimeImport = modulePath + "/htmlbind"
+
 // Default names of the registry's generated declarations.
 const (
 	RegisterFunc   = "Register"
 	MuxFunc        = "NewServeMux"
+	FragmentFunc   = "RenderFragment"
 	TableVar       = "Routes"
 	ActionTableVar = "Actions"
 )
@@ -81,6 +93,22 @@ type RegistryRoute struct {
 	// that is not one of FormActions to [Symbols.DispatchOperations] with this
 	// list. Where that symbol is empty they fall to the unknown_action default.
 	Operations []string
+	// Contexts are the directory contexts the generated handler runs before it
+	// renders, outermost first.
+	Contexts []RegistryContext
+}
+
+// RegistryContext is one directory context a route's handler runs.
+type RegistryContext struct {
+	// Selector qualifies the context's package, such as "users." It is empty
+	// for the route root.
+	Selector string
+	// Own marks the route's own directory, whose decoded route params are
+	// already in hand. Every other context decodes the request with its own
+	// directory's decoder.
+	Own bool
+	// Key is what the value is stored under for the templates to read.
+	Key string
 }
 
 // RegistryFormAction is one server function a page's POST route dispatches to.
@@ -104,9 +132,17 @@ type RegistryModel struct {
 	TableVar       string
 	ActionTableVar string
 	DecodeFunc     string
-	Routes         []RegistryRoute
-	Actions        []RegistryAction
-	Symbols        Symbols
+	// FragmentFunc names the generated fragment renderer, empty when none is
+	// emitted.
+	FragmentFunc string
+	// FragmentAlias qualifies the fragment request builder.
+	FragmentAlias string
+	// BindingAlias qualifies WithBindingValue, empty when no route runs a
+	// directory context.
+	BindingAlias string
+	Routes       []RegistryRoute
+	Actions      []RegistryAction
+	Symbols      Symbols
 	// ActionSelectorField is the hidden field the generated dispatcher reads the
 	// selector out of. The template compiler wrote it into the form.
 	ActionSelectorField string
@@ -126,7 +162,29 @@ func (m RegistryModel) Render(route RegistryRoute) RenderCall {
 	if len(route.Layouts) > 0 {
 		call.Wrappers = "wrappers"
 	}
+	if len(route.Contexts) > 0 {
+		call.RenderContext = "renderCtx"
+	}
 	return call
+}
+
+// Fragment describes the render call of one route in the generated
+// RenderFragment, which the registry template hands to the [TemplateFragment]
+// block.
+func (m RegistryModel) Fragment(route RegistryRoute) RenderCall {
+	return RenderCall{
+		Writer:        "w",
+		Leaf:          route.Selector + PageComponentName + "(params)",
+		Options:       "options",
+		RenderContext: "renderCtx",
+		Symbols:       m.Symbols,
+	}
+}
+
+// HandlerFail is what a generated handler does with a failure before it has
+// written anything: write the error and return.
+func (m RegistryModel) HandlerFail() string {
+	return m.Symbols.ErrorAlias + "." + m.Symbols.WriteError + "(" + m.Symbols.TransportArgs() + ", err)\nreturn"
 }
 
 // Registry renders the integrated ServeMux for a whole tree, into the route
@@ -171,6 +229,7 @@ func (e *Emitter) registryModel(tree *Tree, rootPackage string, analyses []Analy
 		TableVar:       e.TableVar,
 		ActionTableVar: orDefault(e.ActionTableVar, ActionTableVar),
 		DecodeFunc:     e.DecodeFunc,
+		FragmentFunc:   e.FragmentFunc,
 		Symbols:        e.symbols(),
 
 		ActionSelectorField: orDefault(e.ActionSelectorField, DefaultActionSelectorField),
@@ -190,6 +249,10 @@ func (e *Emitter) registryModel(tree *Tree, rootPackage string, analyses []Analy
 	// imports the router alone.
 	var tail []Import
 	needsRequest := false
+	if e.Symbols.FragmentRequest == "" || e.Symbols.FragmentImport == "" {
+		model.FragmentFunc = ""
+	}
+	runsContexts := false
 	addImport := func(path, preferred string) string {
 		if path == "" {
 			// Without an ImportBase there is nothing to import; the symbol is
@@ -277,6 +340,19 @@ func (e *Emitter) registryModel(tree *Tree, rootPackage string, analyses []Analy
 
 		entry.PageFields = pageBinding(analysis)
 
+		for _, context := range route.Contexts {
+			selector := ""
+			if context.RelDir != "" {
+				selector = addImport(context.ImportPath, context.Package)
+			}
+			entry.Contexts = append(entry.Contexts, RegistryContext{
+				Selector: selector,
+				Own:      context.RelDir == route.RelDir,
+				Key:      context.RelDir,
+			})
+			runsContexts = true
+		}
+
 		for _, layout := range route.Layouts {
 			signature, ok := layouts[layout.RelDir]
 			if !ok {
@@ -342,7 +418,37 @@ func (e *Emitter) registryModel(tree *Tree, rootPackage string, analyses []Analy
 	if e.Symbols.RuntimeImport != "" {
 		tail = append(tail, Import{Path: e.Symbols.RuntimeImport, Alias: aliasFor(e.Symbols.RuntimeImport, e.Symbols.RuntimeAlias)})
 	}
-	model.Imports = groupImports(e.registryHead(needsRequest), tail)
+	if model.FragmentFunc != "" {
+		switch {
+		case e.Symbols.FragmentImport == e.Symbols.ErrorImport:
+			model.FragmentAlias = e.Symbols.ErrorAlias
+		default:
+			preferred := orDefault(e.Symbols.FragmentAlias, "httpbind")
+			if preferred == e.Symbols.ErrorAlias || preferred == e.Symbols.RuntimeAlias {
+				preferred = "tinybindhttp"
+			}
+			model.FragmentAlias = aliases.add(preferred, e.Symbols.FragmentImport)
+			tail = append(tail, Import{Path: e.Symbols.FragmentImport, Alias: aliasFor(e.Symbols.FragmentImport, model.FragmentAlias)})
+		}
+	}
+	if runsContexts {
+		switch {
+		case e.Symbols.RuntimeImport == bindingRuntimeImport:
+			model.BindingAlias = e.Symbols.RuntimeAlias
+		default:
+			model.BindingAlias = aliases.add("tinybindhtml", bindingRuntimeImport)
+			tail = append(tail, Import{Path: bindingRuntimeImport, Alias: aliasFor(bindingRuntimeImport, model.BindingAlias)})
+		}
+	}
+	head := e.registryHead(needsRequest)
+	if model.FragmentFunc != "" || runsContexts {
+		head = append(head, Import{Path: "context"})
+	}
+	if model.FragmentFunc != "" {
+		head = append(head, Import{Path: "io"})
+	}
+	sort.Slice(head, func(i, j int) bool { return head[i].Path < head[j].Path })
+	model.Imports = groupImports(head, tail)
 	return model, nil
 }
 

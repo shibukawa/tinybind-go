@@ -544,7 +544,17 @@ func (e *goEmitter) emitCachePolicy(component *TemplateDecl, prefix, params, hea
 		var framed []string
 		for _, name := range reached {
 			binding, _ := e.c.bindings.lookup(name)
-			framed = append(framed, "htmlbind.KeyString("+bindingCall(binding)+")")
+			if binding.Value != nil {
+				t := e.c.typedBindings[name].t
+				if base := t.required(); base.kind == kindRecord || base.kind == kindArray {
+					return fmt.Errorf("@cache component %s reaches the implicit binding %s, whose value is %s; "+
+						"a cached rendering can key on a scalar binding only, so pass what it shows as parameters",
+						component.Name, name, t)
+				}
+				framed = append(framed, cacheKeyCall(t, e.c.bindingCall(binding)))
+				continue
+			}
+			framed = append(framed, "htmlbind.KeyString("+e.c.bindingCall(binding)+")")
 		}
 		bindings = fmt.Sprintf("\tBindings: func(%s context.Context) string { return %s },\n",
 			contextIdent, strings.Join(framed, " + "))
@@ -1300,7 +1310,7 @@ func (e *goEmitter) emitMessageBlockOp(p *planEmitter, node *syntax.MessageBlock
 	}
 	var args []string
 	if binding, ok := e.c.bindings.lookup(e.c.messageContextBinding); ok {
-		args = append(args, bindingCall(binding))
+		args = append(args, e.c.bindingCall(binding))
 	}
 	byName := map[string]MessageArg{}
 	for _, arg := range node.Message.Args {
@@ -1803,7 +1813,7 @@ func (e *goEmitter) exprCode(expr Expr, scope *emitScope) (string, error) {
 			// A declared binding is not in the params struct; it is read from
 			// the render context through the provider the embedder named.
 			if binding, declared := e.c.bindings.lookup(expr.Name); declared {
-				return bindingCall(binding), nil
+				return e.c.bindingCall(binding), nil
 			}
 			return "", fmt.Errorf("unknown identifier %s", expr.Name)
 		}
@@ -1868,7 +1878,7 @@ func (e *goEmitter) exprCode(expr Expr, scope *emitScope) (string, error) {
 		}
 		var args []string
 		if binding, ok := e.c.bindings.lookup(e.c.messageContextBinding); ok {
-			args = append(args, bindingCall(binding))
+			args = append(args, e.c.bindingCall(binding))
 		}
 		for _, name := range symbol.Params {
 			code, err := e.exprCode(byName[name].Value, scope)

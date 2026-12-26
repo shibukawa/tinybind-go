@@ -391,8 +391,12 @@ func (c *compiler) foreignRef(fn LoadFunc, t GoType) (TypeRef, string) {
 // record name the template knows it by. A package the template imported keeps
 // the alias the template gave it; any other is imported under a name of its own.
 func (c *compiler) foreignSpelling(t GoType) string {
-	alias := c.foreignAlias(t.Package)
-	name := alias + "." + t.Name
+	// A type of the generated package itself is spelled bare: importing the
+	// package being generated would be an import cycle.
+	name := t.Name
+	if c.importPath == "" || t.Package != c.importPath {
+		name = c.foreignAlias(t.Package) + "." + t.Name
+	}
 	if len(t.Args) > 0 {
 		parts := make([]string, len(t.Args))
 		for i, arg := range t.Args {

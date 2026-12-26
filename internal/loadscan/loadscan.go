@@ -212,3 +212,84 @@ func inputName(field, tag string) string {
 	r, size := utf8.DecodeRuneInString(field)
 	return string(unicode.ToLower(r)) + field[size:]
 }
+
+// Result describes the first result of a function declared in the package in
+// dir, together with the package's import path. It is what a route tree's
+// directory context needs: the Go type of the value its Context returns.
+//
+// Unlike a load's callee, the package is read even when it does not
+// type-check. A route package's own generated files are written by the run that
+// asks, so on a first run the parameter type a Context names does not exist
+// yet; only the result's type has to be sound. A result that is not is reported
+// with the package's first error.
+func Result(dir, function string) (importPath string, result htmlbind.GoType, structs map[string]htmlbind.GoStruct, err error) {
+	loaded, err := packages.Load(&packages.Config{Mode: packages.NeedName | packages.NeedTypes, Dir: dir}, ".")
+	if err != nil {
+		return "", htmlbind.GoType{}, nil, fmt.Errorf("cannot load the package in %s: %w", dir, err)
+	}
+	if len(loaded) != 1 || loaded[0].Types == nil {
+		return "", htmlbind.GoType{}, nil, fmt.Errorf("cannot load the package in %s", dir)
+	}
+	pkg := loaded[0].Types
+	firstError := func() string {
+		if len(loaded[0].Errors) > 0 {
+			return ": " + loaded[0].Errors[0].Error()
+		}
+		return ""
+	}
+	fn, ok := pkg.Scope().Lookup(function).(*types.Func)
+	if !ok {
+		return "", htmlbind.GoType{}, nil, fmt.Errorf("package %s declares no func %s%s", pkg.Path(), function, firstError())
+	}
+	results := fn.Type().(*types.Signature).Results()
+	if results.Len() == 0 {
+		return "", htmlbind.GoType{}, nil, fmt.Errorf("%s returns nothing", function)
+	}
+	first := results.At(0).Type()
+	if !sound(first) {
+		return "", htmlbind.GoType{}, nil, fmt.Errorf("the result type of %s does not type-check%s", function, firstError())
+	}
+	d := &describer{structs: map[string]htmlbind.GoStruct{}}
+	return pkg.Path(), d.describe(first), d.structs, nil
+}
+
+// sound reports whether a type and everything it is built from type-checked.
+func sound(t types.Type) bool {
+	seen := map[types.Type]bool{}
+	var visit func(types.Type) bool
+	visit = func(t types.Type) bool {
+		if seen[t] {
+			return true
+		}
+		seen[t] = true
+		switch t := types.Unalias(t).(type) {
+		case *types.Basic:
+			return t.Kind() != types.Invalid
+		case *types.Pointer:
+			return visit(t.Elem())
+		case *types.Slice:
+			return visit(t.Elem())
+		case *types.Array:
+			return visit(t.Elem())
+		case *types.Map:
+			return visit(t.Key()) && visit(t.Elem())
+		case *types.Named:
+			if args := t.TypeArgs(); args != nil {
+				for i := 0; i < args.Len(); i++ {
+					if !visit(args.At(i)) {
+						return false
+					}
+				}
+			}
+			return visit(t.Underlying())
+		case *types.Struct:
+			for i := 0; i < t.NumFields(); i++ {
+				if !visit(t.Field(i).Type()) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return visit(t)
+}

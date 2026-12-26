@@ -84,6 +84,11 @@ type RenderCall struct {
 	// Options is the render option slice identifier, empty where none is in
 	// scope.
 	Options string
+	// RenderContext is the identifier of the context the render runs under,
+	// empty where that is the request's own. It is set where the route's
+	// directory contexts ran, because their values travel in the context they
+	// returned rather than in the request's.
+	RenderContext string
 	// Symbols are the identities generated code calls.
 	Symbols Symbols
 }
@@ -104,7 +109,12 @@ func (c RenderCall) Chain() string {
 // no request is in scope. An override needing a context writes it rather than
 // spelling a .Context() call, which is a method one transport has and the other
 // does not need.
-func (c RenderCall) Context() string { return c.Symbols.ContextOf(c.Request) }
+func (c RenderCall) Context() string {
+	if c.RenderContext != "" {
+		return c.RenderContext
+	}
+	return c.Symbols.ContextOf(c.Request)
+}
 
 // RenderOptions is what the default render block passes: the caller's options,
 // followed by the request's context when a request is in scope.
@@ -121,7 +131,7 @@ func (c RenderCall) Context() string { return c.Symbols.ContextOf(c.Request) }
 // handler closure shares it and two requests appending at once would write the
 // same backing array slot.
 func (c RenderCall) RenderOptions() string {
-	if c.Request == "" {
+	if c.Context() == "" {
 		return c.Options
 	}
 	withContext := c.Symbols.RuntimeAlias + ".WithContext(" + c.Context() + ")"
