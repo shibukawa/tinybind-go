@@ -100,3 +100,31 @@ func TestDescribeRefusesAnotherShape(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeCarriesEachFieldsTag(t *testing.T) {
+	fn, err := Describe(check(t), "Get")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := fn.Structs[fn.Input.Key()].Fields
+	if len(fields) == 0 || fields[0].Name != "ID" || fields[0].Tag != `input:"id"` {
+		t.Fatalf("fields = %+v", fields)
+	}
+}
+
+func TestDescribeTypeReadsANamedStruct(t *testing.T) {
+	pkg := check(t)
+	described, structs, err := DescribeType(pkg, "User")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if described.Kind != htmlbind.GoKindStruct || described.Name != "User" || len(structs[described.Key()].Fields) != 1 {
+		t.Fatalf("type = %+v, structs = %+v", described, structs)
+	}
+	if _, _, err := DescribeType(pkg, "Page"); err == nil || !strings.Contains(err.Error(), "is generic") {
+		t.Errorf("generic type: err = %v", err)
+	}
+	if _, _, err := DescribeType(pkg, "Get"); err == nil || !strings.Contains(err.Error(), "declares no type Get") {
+		t.Errorf("a function: err = %v", err)
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/shibukawa/tinybind-go/internal/checktag"
 )
 
 // Emit generates Go source for type-specific binders, writers, and JSON codecs.
@@ -1941,7 +1943,7 @@ func emitValidate(b *bytes.Buffer, t TypePlan) {
 				case sizedIntCase(f.Kind):
 					fmt.Fprintf(b, "\t\tif out.%s < %s {\n", f.Name, sizedIntLit(f.Kind, *c.Min))
 				}
-				fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, fmt.Sprintf("must be >= %v", numMsg(*c.Min)))
+				fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, checktag.MinMessage(*c.Min))
 				b.WriteString("\t\t}\n")
 			}
 			if c.Max != nil {
@@ -1955,23 +1957,23 @@ func emitValidate(b *bytes.Buffer, t TypePlan) {
 				case sizedIntCase(f.Kind):
 					fmt.Fprintf(b, "\t\tif out.%s > %s {\n", f.Name, sizedIntLit(f.Kind, *c.Max))
 				}
-				fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, fmt.Sprintf("must be <= %v", numMsg(*c.Max)))
+				fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, checktag.MaxMessage(*c.Max))
 				b.WriteString("\t\t}\n")
 			}
 			if f.Kind == "string" {
 				if c.MinLen != nil {
 					fmt.Fprintf(b, "\t\tif len(out.%s) < %d {\n", f.Name, *c.MinLen)
-					fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, fmt.Sprintf("length must be >= %d", *c.MinLen))
+					fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, checktag.MinLenMessage(*c.MinLen))
 					b.WriteString("\t\t}\n")
 				}
 				if c.MaxLen != nil {
 					fmt.Fprintf(b, "\t\tif len(out.%s) > %d {\n", f.Name, *c.MaxLen)
-					fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, fmt.Sprintf("length must be <= %d", *c.MaxLen))
+					fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, checktag.MaxLenMessage(*c.MaxLen))
 					b.WriteString("\t\t}\n")
 				}
 				if c.Len != nil {
 					fmt.Fprintf(b, "\t\tif len(out.%s) != %d {\n", f.Name, *c.Len)
-					fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, fmt.Sprintf("length must be %d", *c.Len))
+					fmt.Fprintf(b, "\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, checktag.LenMessage(*c.Len))
 					b.WriteString("\t\t}\n")
 				}
 			}
@@ -1983,7 +1985,7 @@ func emitValidate(b *bytes.Buffer, t TypePlan) {
 					fmt.Fprintf(b, "\t\t\tif out.%s == %s {\n\t\t\t\tenumOK = true\n\t\t\t}\n", f.Name, lit)
 				}
 				b.WriteString("\t\t\tif !enumOK {\n")
-				msg := "must be one of: " + joinEnumMsg(f.Enum.Values)
+				msg := checktag.EnumMessage(f.Enum.Values)
 				fmt.Fprintf(b, "\t\t\t\tcheckFields = append(checkFields, httpbind.Field(%q, %q, %q))\n", f.Wire, loc, msg)
 				b.WriteString("\t\t\t}\n")
 				b.WriteString("\t\t}\n")
@@ -2043,21 +2045,6 @@ func emitDefaults(b *bytes.Buffer, t TypePlan) {
 		fmt.Fprintf(b, "\t\tout.%s = %s\n", f.Name, lit)
 		b.WriteString("\t}\n")
 	}
-}
-
-func joinEnumMsg(vals []string) string {
-	return joinComma(vals)
-}
-
-func joinComma(vals []string) string {
-	if len(vals) == 0 {
-		return ""
-	}
-	out := vals[0]
-	for i := 1; i < len(vals); i++ {
-		out += ", " + vals[i]
-	}
-	return out
 }
 
 // sizedIntRead writes the three statements a sized integer field decodes
@@ -2120,13 +2107,6 @@ func int64Lit(f float64) string {
 
 func floatLit(f float64) string {
 	return strconv.FormatFloat(f, 'g', -1, 64)
-}
-
-func numMsg(f float64) any {
-	if f == float64(int64(f)) {
-		return int64(f)
-	}
-	return f
 }
 
 func emitWriter(b *bytes.Buffer, t TypePlan, types map[string]TypePlan, target transportTarget, cborHTTP bool) {

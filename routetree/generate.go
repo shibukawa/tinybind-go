@@ -148,6 +148,10 @@ type GenerateOptions struct {
 	// the route root, which is what building the generated code would do; a
 	// framework that already holds the packages supplies its own.
 	LoadResolver htmlbind.LoadResolver
+	// TypeResolver answers the Go type an imported template type names, such
+	// as users.Point in an external live's result. Nil reads the package the
+	// way the default LoadResolver does.
+	TypeResolver htmlbind.TypeResolver
 	// ExternalsWithoutContext is [htmlbind.GenerateOptions.ExternalsWithoutContext]
 	// for every template of the tree: an external whose Go implementation takes
 	// a context.Context fails generation. An external live stays allowed.
@@ -234,8 +238,14 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 	if err := ValidateActionPrefix(emitter.ActionPrefix, tree); err != nil {
 		return Result{}, err
 	}
-	if options.LoadResolver == nil {
-		options.LoadResolver = loadscan.New(tree.Root).Resolve
+	if options.LoadResolver == nil || options.TypeResolver == nil {
+		scanner := loadscan.New(tree.Root)
+		if options.LoadResolver == nil {
+			options.LoadResolver = scanner.Resolve
+		}
+		if options.TypeResolver == nil {
+			options.TypeResolver = scanner.ResolveType
+		}
 	}
 	contextName := orDefault(options.ContextBinding, DefaultContextBinding)
 	contextTypes, contextFiles, err := prepareContexts(tree, emitter, options, decoderOut)
@@ -253,6 +263,7 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 		return []htmlbind.AnalysisOption{
 			htmlbind.WithAnalysisBindings(inputs.bindings),
 			htmlbind.WithAnalysisLoads(options.LoadResolver),
+			htmlbind.WithAnalysisTypes(options.TypeResolver),
 			htmlbind.WithAnalysisActionNames(options.ServerActionNames),
 			htmlbind.WithAnalysisImportPath(inputs.importPath),
 		}
@@ -509,7 +520,8 @@ func compileTemplate(path, pkg string, emitter *Emitter, actions []Action, optio
 		// which is why this parses once more. Only a tree configuring a resolver
 		// pays it.
 		scripts, err := htmlbind.ComponentScripts(path, source, htmlbind.WithAnalysisBindings(inputs.bindings),
-			htmlbind.WithAnalysisLoads(options.LoadResolver), htmlbind.WithAnalysisActionNames(options.ServerActionNames),
+			htmlbind.WithAnalysisLoads(options.LoadResolver), htmlbind.WithAnalysisTypes(options.TypeResolver),
+			htmlbind.WithAnalysisActionNames(options.ServerActionNames),
 			htmlbind.WithAnalysisImportPath(inputs.importPath))
 		if err != nil {
 			return htmlbind.Result{}, err
@@ -538,6 +550,7 @@ func compileTemplate(path, pkg string, emitter *Emitter, actions []Action, optio
 		ExternalsWithoutContext:   options.ExternalsWithoutContext,
 		ImportPath:                inputs.importPath,
 		LoadResolver:              options.LoadResolver,
+		TypeResolver:              options.TypeResolver,
 		ServerActionNames:         options.ServerActionNames,
 		DataAttributePrefix:       options.DataAttributePrefix,
 		PublicURLBase:             options.PublicURLBase,

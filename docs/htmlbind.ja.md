@@ -941,6 +941,42 @@ type GetInput struct {
 フィールドでない名前、型の合わない値、テンプレートの値では表せない Go 型のフィールドは、
 いずれもテンプレート上の生成エラーです。
 
+### 入力の検査
+
+load は呼び出す前に、入力 struct の `check` タグと `enum` タグを検査します。MCP
+クライアントが同じ入力を送ったときに BindObject が行う検査とまったく同じなので、ツールなら
+拒否される値をページがリソースに渡すことはできません。
+
+```go
+type GetInput struct {
+	ID   int    `input:"id" check:"min=1"`
+	Sort string `enum:"asc,desc"`
+}
+```
+
+load が指定したフィールドは「ある」、指定しなかったフィールドは「ない」ものとして扱います。
+BindObject が受け取った引数から区別するのと同じです。ないフィールドは検査しません。ただし
+`required` のフィールドを指定しない load は生成エラーです。`default` と同じく、自動で
+埋められることはありません。
+
+生成時に決められることは生成時に決めます。リテラルの引数がフィールドの規則に反していれば、
+そのリテラルの位置で生成エラーになります。
+
+```text
+load user: id must be >= 1; GetInput.ID refuses the value written here
+```
+
+component の引数から計算される引数は、描画のたびに、load hook と呼び出し先より前に検査
+されます。拒否されると最初のバイトより前に描画が終わり、`*htmlbind.LoadError` になります。
+これはバインダーが返すのと同じ 400 の検証エラーを unwrap し、破られた規則ごとに位置
+`input` のフィールドエラーを持ちます。そのためルートのエラー書き出しは、HTTP や MCP の
+呼び出し元が受け取るのと同じ problem document で応答します。
+
+規則は [httpbind の入力チェック](httpbind.ja.md#入力チェック) と同じです。`int` に `minlen` の
+ように、フィールドの Go 型が持てない規則は load の位置で生成エラーになります。ポインタ、
+スライス、struct などスカラーでないフィールドは `required` だけを受け付け、ポインタは nil
+でなければこれを満たします。
+
 ### 結果を読む
 
 名前はモジュールのすべての component でスコープにあり、型は呼び出し先の結果です。
@@ -957,6 +993,20 @@ struct のフィールドは Go 名で読みます(`{user.Name}`)。Go の型は
 それ以外の型のフィールド —— `int64`、名前付き文字列型、map、ポインタのスライス ——
 は読めず、読もうとすると理由が示されます。そうした struct も、同じ名前で型付けした引数を
 持つ component には渡せます(`component Row(team: users.Team): html` など)。
+
+import したパッケージの struct は、load が返す場所に限らず、型を書ける場所ならどこでも型として
+使えます。external の引数と結果、component の引数、レコードのフィールドに書くことができ、
+上の表のとおりに型付けされます。そのため `external live` がリソース自身の struct を返せます。
+
+```text
+import "example.com/app/resources/metrics"
+
+external live WatchMetrics(id: string): metrics.Point
+```
+
+この書き方ができるのは、名前付きでジェネリクスでない struct だけです。生成時に import した
+パッケージから読み取るので、パッケージが宣言していない型を書くと、その参照の位置でエラーに
+なります。
 
 load の名前をほかの束縛が取ることはできません。同名の引数、`{val}`、ループ変数、`await`
 束縛はエラーになるので、その名前は常に load を指します。
@@ -1192,6 +1242,10 @@ func WatchMetrics(ctx context.Context, id string) iter.Seq2[Point, error]
 先に commit されるのは fallback で、これは一度だけ確定する束縛と同じです。その
 あと、ソースが値を yield するたびに primary が描き直され、毎回同じ領域を置き換え
 ます。
+
+値は import したパッケージの struct でもかまいません。`import "example.com/app/resources/metrics"`
+の後なら `metrics.Point` のように書けます。こうしたソースはページが load するリソースの隣に
+置かれ、返す型もそのリソースのものだからです。[結果を読む](#結果を読む) を参照してください。
 
 先頭の `context.Context` は、ここでは任意ではなく必須です。終わらないソースは
 止められる必要があり、context が無いと購読が終わったときに戻らせる手段がありま

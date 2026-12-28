@@ -47,6 +47,30 @@ func (r *Resolver) Resolve(importPath, function string) (htmlbind.LoadFunc, erro
 	return Describe(pkg, function)
 }
 
+// ResolveType implements htmlbind.TypeResolver: the named type of the package,
+// and every struct it reaches.
+func (r *Resolver) ResolveType(importPath, name string) (htmlbind.GoType, map[string]htmlbind.GoStruct, error) {
+	pkg, err := r.load(importPath)
+	if err != nil {
+		return htmlbind.GoType{}, nil, err
+	}
+	return DescribeType(pkg, name)
+}
+
+// DescribeType reads one named type of a type-checked package. It is exported
+// for a framework that already holds the package.
+func DescribeType(pkg *types.Package, name string) (htmlbind.GoType, map[string]htmlbind.GoStruct, error) {
+	object, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+	if !ok {
+		return htmlbind.GoType{}, nil, fmt.Errorf("package %s declares no type %s", pkg.Path(), name)
+	}
+	if named, ok := types.Unalias(object.Type()).(*types.Named); ok && named.TypeParams().Len() > 0 {
+		return htmlbind.GoType{}, nil, fmt.Errorf("%s.%s is generic, which a template type reference cannot instantiate", pkg.Name(), name)
+	}
+	d := &describer{structs: map[string]htmlbind.GoStruct{}}
+	return d.describe(object.Type()), d.structs, nil
+}
+
 func (r *Resolver) load(importPath string) (*types.Package, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -190,6 +214,7 @@ func (d *describer) describe(t types.Type) htmlbind.GoType {
 				Name:  field.Name(),
 				Input: inputName(field.Name(), structure.Tag(i)),
 				Type:  d.describe(field.Type()),
+				Tag:   structure.Tag(i),
 			})
 		}
 		d.structs[key] = htmlbind.GoStruct{Fields: fields}

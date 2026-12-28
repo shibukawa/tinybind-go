@@ -27,6 +27,19 @@ type LoadArg = syntax.LoadArg
 // than where it is.
 type LoadResolver func(importPath, function string) (LoadFunc, error)
 
+// TypeResolver answers the Go type an imported template type names.
+//
+// A template may name a struct of a package it imports — users.Point after
+// import "example.com/app/resources/users" — anywhere a type goes: an
+// external's parameters or result, a component parameter, a record field. A
+// load's result is described by its LoadResolver, but a type nothing loads,
+// such as what an external live yields, has no callee to be read through, so it
+// is asked for by name. It is called with the import path the alias names and
+// the type's name, and answers the type and every named struct it reaches,
+// keyed by [GoType.Key], exactly as [LoadFunc] does. An error is reported at the
+// type reference.
+type TypeResolver func(importPath, name string) (GoType, map[string]GoStruct, error)
+
 // LoadFunc describes a load's callee, which must have the shape
 // func(context.Context, In) (Out, error) with In a named struct.
 type LoadFunc struct {
@@ -115,10 +128,15 @@ type GoStruct struct {
 // GoField is one struct field. Input is the name a load argument sets it by,
 // which the resolver decides; the bundled one uses the wire name BindObject
 // gives the field. An empty Input is a field no argument can set.
+//
+// Tag is the field's struct tag. A load reads the check and enum rules of its
+// input's fields from it and enforces them before calling, as BindObject does;
+// the default and source tags are not read.
 type GoField struct {
 	Name  string
 	Input string
 	Type  GoType
+	Tag   string
 }
 
 // LoadRef is one load a template module declares, reported so a framework can
@@ -188,7 +206,10 @@ type loadInfo struct {
 // inputField is one field of a load's input struct.
 type inputField struct {
 	goName string
+	goKind GoKind
 	t      valueType
+	// check is what the field's check and enum tags require.
+	check inputCheck
 	// reason is set for a field whose Go type no template value can supply.
 	reason string
 }
@@ -209,6 +230,48 @@ func loadPathKey(name string) string { return "load:" + name }
 // errNoLoadResolver is reported against a load when nothing can answer it.
 var errNoLoadResolver = errors.New("no load resolver is configured, so the callee's signature cannot be read; " +
 	"set GenerateOptions.LoadResolver, or WithAnalysisLoads for an analysis entry point")
+
+// errNoTypeResolver is reported against an imported type when nothing can
+// answer it.
+var errNoTypeResolver = errors.New("no type resolver is configured, so the Go type cannot be read; " +
+	"set GenerateOptions.TypeResolver, or WithAnalysisTypes for an analysis entry point")
+
+// resolveImportedType registers the record an imported type reference names,
+// such as users.Point, through the type resolver. It reports false, and does
+// nothing, for a name that is not qualified by one of the template's imports,
+// which the caller then reports as unknown.
+func (c *compiler) resolveImportedType(ref TypeRef) (bool, error) {
+	alias, name, qualified := strings.Cut(ref.Name, ".")
+	if !qualified || name == "" || strings.ContainsAny(name, ".[") {
+		return false, nil
+	}
+	importPath, imported := importPathFor(c.module, alias)
+	if !imported {
+		return false, nil
+	}
+	if c.typeResolver == nil {
+		return true, c.error(ref.Pos, "type "+ref.Name+": "+errNoTypeResolver.Error())
+	}
+	t, structs, err := c.typeResolver(importPath, name)
+	if err != nil {
+		return true, c.error(ref.Pos, "type "+ref.Name+": "+err.Error())
+	}
+	if t.Kind != GoKindStruct {
+		return true, c.error(ref.Pos, "type "+ref.Name+" is "+t.describe()+"; only a named struct of an imported package can be named as a template type")
+	}
+	if len(t.Args) > 0 {
+		return true, c.error(ref.Pos, "type "+ref.Name+" is generic, which a template type reference cannot instantiate")
+	}
+	resolved, reason := c.foreignRef(LoadFunc{Structs: structs}, t)
+	if reason != "" {
+		return true, c.error(ref.Pos, "type "+ref.Name+" cannot be read by a template ("+reason+")")
+	}
+	if resolved.Name != ref.Name {
+		// Only the generated package's own type is spelled otherwise, bare.
+		return true, c.error(ref.Pos, "type "+ref.Name+" belongs to the package being generated; name it "+resolved.Name)
+	}
+	return true, nil
+}
 
 // registerLoads resolves every load declaration. It runs after the template's
 // own records are known and before any component parameter is typed, so a
@@ -255,7 +318,11 @@ func (c *compiler) registerLoads() error {
 				continue
 			}
 			ref, reason := c.foreignRef(fn, field.Type)
-			entry := inputField{goName: field.Name, reason: reason}
+			check, err := readInputCheck(field)
+			if err != nil {
+				return c.error(decl.CallPos, "load "+decl.Name+": "+fn.Input.Name+"."+field.Name+": "+err.Error())
+			}
+			entry := inputField{goName: field.Name, goKind: field.Type.Kind, reason: reason, check: check}
 			if reason == "" {
 				t, err := c.resolveType(ref)
 				if err != nil {
@@ -290,6 +357,9 @@ func (c *compiler) registerLoads() error {
 			if field.reason != "" {
 				return c.error(arg.Pos, "load "+decl.Name+": "+fn.Input.Name+"."+field.goName+" cannot be set from a template ("+field.reason+")")
 			}
+		}
+		if err := c.checkLoadInput(info, fn.Input.Name); err != nil {
+			return err
 		}
 		c.loads[decl.Name] = info
 		c.loadOrder = append(c.loadOrder, decl.Name)
@@ -732,10 +802,16 @@ func (e *goEmitter) emitLoadFunc(component *TemplateDecl, info *componentInfo, f
 		if len(keys) > 0 {
 			key = strings.Join(keys, " + ")
 		}
-		tasks = append(tasks, fmt.Sprintf("in := %s{%s}\nvalue.%s, err = htmlbind.Load(ctx, %s, %s, %s, func(ctx context.Context) (%s, error) {\n\treturn %s.%s(ctx, in)\n})",
-			load.input, strings.Join(fields, ", "), load.fieldName,
-			strconv.Quote(name), strconv.Quote(load.callee()), key, goType(load.result),
-			load.decl.Package, load.decl.Function))
+		call := fmt.Sprintf("value.%s, err = htmlbind.Load(ctx, %s, %s, %s, func(ctx context.Context) (%s, error) {\n\treturn %s.%s(ctx, in)\n})",
+			load.fieldName, strconv.Quote(name), strconv.Quote(load.callee()), key, goType(load.result),
+			load.decl.Package, load.decl.Function)
+		// The input is checked as BindObject checks it, before the callee or
+		// the load hook sees it.
+		if checks := e.loadInputChecks(load); checks != "" {
+			call = fmt.Sprintf("var invalid []htmlbind.FieldError\n%sif err = htmlbind.InvalidLoadInput(%s, %s, invalid); err == nil {\n%s\n}",
+				checks, strconv.Quote(name), strconv.Quote(load.callee()), indentBlock(call, "\t"))
+		}
+		tasks = append(tasks, fmt.Sprintf("in := %s{%s}\n%s", load.input, strings.Join(fields, ", "), call))
 	}
 	params := e.c.paramsGoName(component.Name)
 	fmt.Fprintf(&e.declarations, "// %s runs the loads %s reads, together and before it writes anything.\n", funcName, component.Name)

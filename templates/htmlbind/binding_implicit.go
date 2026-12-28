@@ -116,6 +116,7 @@ type analysisOptions struct {
 	importPath  string
 	bindings    []ImplicitBinding
 	loads       LoadResolver
+	types       TypeResolver
 	actionNames ActionNameMode
 }
 
@@ -132,6 +133,13 @@ func WithAnalysisLoads(resolver LoadResolver) AnalysisOption {
 	return func(o *analysisOptions) { o.loads = resolver }
 }
 
+// WithAnalysisTypes supplies the resolver [GenerateOptions.TypeResolver]
+// carries, so an analysis entry point can type a template naming an imported
+// type.
+func WithAnalysisTypes(resolver TypeResolver) AnalysisOption {
+	return func(o *analysisOptions) { o.types = resolver }
+}
+
 // applyAnalysisInputs hands an analysis compiler the generation inputs its
 // options carry beyond the binding table.
 func (c *compiler) applyAnalysisInputs(options []AnalysisOption) {
@@ -140,6 +148,7 @@ func (c *compiler) applyAnalysisInputs(options []AnalysisOption) {
 		option(&resolved)
 	}
 	c.loadResolver = resolved.loads
+	c.typeResolver = resolved.types
 	c.actionNames = resolved.actionNames
 	c.importPath = resolved.importPath
 }
