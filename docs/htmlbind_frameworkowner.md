@@ -703,10 +703,24 @@ reaches — and the compiler type-checks the call, the arguments, and every fiel
 read against it. Analysis entry points take the same resolver through
 `htmlbind.WithAnalysisLoads`. A template declaring no load never calls it.
 
-`routetree.GenerateTree` and the package generator supply one by default, which
-type-checks the imported package with the go command run in the route root —
-what building the generated code would do anyway. Set
-`routetree.GenerateOptions.LoadResolver` when you already hold the packages.
+Each `GoField` carries its struct `Tag`, from which the compiler reads the
+input's `check` and `enum` rules. A load enforces them before calling, and a
+refused input surfaces as an `*htmlbind.LoadError` unwrapping to a 400
+validation error. A resolver that leaves `Tag` empty turns that check off.
+
+A template may also name an imported struct directly, such as
+`external live Watch(): metrics.Point`, which no load describes. For that,
+generation asks `GenerateOptions.TypeResolver` for the type by import path and
+name, and the answer is a `GoType` plus the same `Structs` table. Analysis entry
+points take it through `htmlbind.WithAnalysisTypes`. A template naming no
+imported type, or only ones a load already returns, never calls it.
+
+`routetree.GenerateTree` and the package generator supply both by default. They
+type-check the imported package with the go command run in the route root,
+which is what building the generated code would do anyway. Set
+`routetree.GenerateOptions.LoadResolver` / `TypeResolver` (or the generator's
+`TemplateLoadResolver` / `TemplateTypeResolver`) when you already hold the
+packages; `loadscan`'s `Describe` and `DescribeType` show the shape expected.
 `htmlbind.LoadRefs` reports what a template loads without resolving anything.
 
 At runtime a load's failure is an `*htmlbind.LoadError` returned before any byte

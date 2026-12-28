@@ -149,7 +149,7 @@ func (g *Generator) generateTemplateFiles(dir, outDir, outName string) (template
 	if err != nil {
 		return templateOutputs{}, err
 	}
-	loads := g.templateLoadResolver(dir)
+	resolvers := g.templateResolvers(dir)
 	cache := newConversionCache(g.Options.ConversionCacheDir)
 	hooks := runScopedHooks(g.Options.ReferenceHooks, cache)
 	g.prewarmConversions(files, hooks)
@@ -163,7 +163,7 @@ func (g *Generator) generateTemplateFiles(dir, outDir, outName string) (template
 		if err != nil {
 			return templateOutputs{}, err
 		}
-		code, compiled, err := g.generateTemplate(file, source, pkg, signatures, loads, hooks)
+		code, compiled, err := g.generateTemplate(file, source, pkg, signatures, resolvers, hooks)
 		if err != nil {
 			return templateOutputs{}, err
 		}
@@ -357,7 +357,7 @@ func (g *Generator) templatePackageName(dir string, files []templateFile) (strin
 // generated API shape, returning the Go source and the static files extracted
 // from it. Diagnostics keep the discovered path, so custom input suffixes are
 // reported exactly as they exist on disk.
-func (g *Generator) generateTemplate(file templateFile, source []byte, pkg string, signatures externalscan.Signatures, loads htmlbind.LoadResolver, hooks []htmlbind.ReferenceHook) ([]byte, htmlbind.Result, error) {
+func (g *Generator) generateTemplate(file templateFile, source []byte, pkg string, signatures externalscan.Signatures, resolvers templateResolvers, hooks []htmlbind.ReferenceHook) ([]byte, htmlbind.Result, error) {
 	if file.kind == htmlTemplate {
 		module, err := htmlbind.Parse(file.path, source)
 		if err != nil {
@@ -386,7 +386,8 @@ func (g *Generator) generateTemplate(file templateFile, source []byte, pkg strin
 			ImplicitBindings:        g.Options.ImplicitBindings,
 			Messages:                g.Options.Messages,
 			MessageContextBinding:   g.Options.MessageContextBinding,
-			LoadResolver:            loads,
+			LoadResolver:            resolvers.loads,
+			TypeResolver:            resolvers.types,
 			ExternalsWithoutContext: g.Options.TemplateExternalsWithoutContext,
 		})
 		if err != nil {
@@ -416,14 +417,29 @@ func (g *Generator) generateTemplate(file templateFile, source []byte, pkg strin
 	return code, htmlbind.Result{}, err
 }
 
-// templateLoadResolver returns the configured resolver, or one reading
-// packages as the go command run in dir would. One is built per directory, so a
-// package several of its templates load from is type-checked once.
-func (g *Generator) templateLoadResolver(dir string) htmlbind.LoadResolver {
-	if g.Options.TemplateLoadResolver != nil {
-		return g.Options.TemplateLoadResolver
+// templateResolvers are the Go readers one directory's templates are compiled
+// with.
+type templateResolvers struct {
+	loads htmlbind.LoadResolver
+	types htmlbind.TypeResolver
+}
+
+// templateResolvers returns the configured resolvers, and for each one not
+// configured a reader of packages as the go command run in dir would. One is
+// built per directory and shared by both, so a package several of its
+// templates read from is type-checked once.
+func (g *Generator) templateResolvers(dir string) templateResolvers {
+	resolvers := templateResolvers{loads: g.Options.TemplateLoadResolver, types: g.Options.TemplateTypeResolver}
+	if resolvers.loads == nil || resolvers.types == nil {
+		scanner := loadscan.New(dir)
+		if resolvers.loads == nil {
+			resolvers.loads = scanner.Resolve
+		}
+		if resolvers.types == nil {
+			resolvers.types = scanner.ResolveType
+		}
 	}
-	return loadscan.New(dir).Resolve
+	return resolvers
 }
 
 // checkSQLDialect validates the configured dialect when the run discovers a SQL

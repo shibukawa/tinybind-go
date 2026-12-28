@@ -3,7 +3,9 @@ package htmlbind
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
 	"go/format"
+	goparser "go/parser"
 	"path"
 	"sort"
 	"strconv"
@@ -67,6 +69,11 @@ type GenerateOptions struct {
 	// A template declaring a load needs one; a template declaring none never
 	// calls it. See [LoadResolver].
 	LoadResolver LoadResolver
+	// TypeResolver answers the Go type an imported template type names, such as
+	// users.Point in `external live Watch(id: string): users.Point`. A
+	// template naming no imported type, or only ones a load already returns,
+	// never calls it. See [TypeResolver].
+	TypeResolver TypeResolver
 	// ImplicitBindings are the names the embedder puts in every template's
 	// scope, so an application does not thread a framework value through every
 	// component and every layout in a chain.
@@ -361,6 +368,7 @@ func GenerateModule(filename string, source []byte, options GenerateOptions) (Re
 	// call site rather than a line of emitted Go.
 	compiler.errorExternals = options.ErrorExternals
 	compiler.loadResolver = options.LoadResolver
+	compiler.typeResolver = options.TypeResolver
 	compiler.actionNames = options.ServerActionNames
 	compiler.importPath = options.ImportPath
 	if err := compiler.analyze(); err != nil {
@@ -399,6 +407,10 @@ func GenerateModule(filename string, source []byte, options GenerateOptions) (Re
 	if err != nil {
 		result.GoSource = generated
 		return result, fmt.Errorf("format generated HTML code: %w\n%s", err, generated)
+	}
+	if formatted, err = dropUnusedImports(formatted); err != nil {
+		result.GoSource = generated
+		return result, err
 	}
 	// After formatting, because a restore directive names the physical line that
 	// follows it and go/format is the last thing that can move that line.
@@ -597,6 +609,7 @@ func (c *compiler) emit(options GenerateOptions) ([]byte, error) {
 	if err := e.emitCacheKeyHelpers(); err != nil {
 		return nil, err
 	}
+	e.emitLoadPatterns()
 	// Plans are emitted into a side buffer first so the declarations they need
 	// can be written ahead of them.
 	var plans bytes.Buffer
@@ -635,6 +648,9 @@ func (e *goEmitter) emitImports() {
 	}
 	if e.c.usesKind(kindURL) || e.c.usesReloadable() || e.c.foreignNeedsURL {
 		e.b.WriteString("\t\"net/url\"\n")
+	}
+	if e.c.usesLoadPatterns() {
+		e.b.WriteString("\t\"regexp\"\n")
 	}
 	e.b.WriteString("\n\t\"github.com/shibukawa/tinybind-go/htmlbind\"\n")
 	if e.usesBoundary() {
@@ -1002,11 +1018,41 @@ func valueString(code string, t valueType) string {
 	case kindBytes:
 		return "string(" + code + ")"
 	case kindURL:
+		// String has a pointer receiver, so it cannot be called on a value Go
+		// cannot take the address of, such as an external's result.
+		if !addressable(code) {
+			return "func(u url.URL) string { return u.String() }(" + code + ")"
+		}
 		return code + ".String()"
 	case kindDateTime, kindDate, kindTime:
 		return code + ".Format(time.RFC3339)"
 	}
 	return code
+}
+
+// addressable reports whether a generated Go expression denotes a variable:
+// an identifier, a field of one, an element of one, or a pointer indirection.
+func addressable(code string) bool {
+	expr, err := goparser.ParseExpr(code)
+	if err != nil {
+		return false
+	}
+	for {
+		switch e := expr.(type) {
+		case *ast.Ident:
+			return true
+		case *ast.ParenExpr:
+			expr = e.X
+		case *ast.SelectorExpr:
+			expr = e.X
+		case *ast.IndexExpr:
+			expr = e.X
+		case *ast.StarExpr:
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 // escapeExempt reports whether valueString output for t can never contain a

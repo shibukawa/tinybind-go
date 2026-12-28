@@ -1039,6 +1039,43 @@ together, so none can wait for another.
 A name that is not a field, a value of the wrong type, and a field whose Go
 type no template value can express are all generation errors at the template.
 
+### Checking the input
+
+A load enforces its input's `check` and `enum` tags before it calls, exactly as
+BindObject does for an MCP client sending the same input, so a page cannot hand
+a resource a value its tool would refuse:
+
+```go
+type GetInput struct {
+	ID   int    `input:"id" check:"min=1"`
+	Sort string `enum:"asc,desc"`
+}
+```
+
+A field the load names is present and a field it leaves out is absent, the
+same distinction BindObject draws from the arguments it was sent. Absent fields
+are not checked, except that a `required` field the load leaves out is a
+generation error. Like a `default`, nothing fills it in.
+
+What generation can decide, it decides. A literal argument that breaks its
+field's rules is a generation error at the literal:
+
+```text
+load user: id must be >= 1; GetInput.ID refuses the value written here
+```
+
+An argument computed from the component's parameters is checked on every
+render, before the load hook and the callee. A refusal ends the render before
+the first byte, as an `*htmlbind.LoadError` that unwraps to the same 400
+validation error the binder returns, with one field error per broken rule
+located at `input`. The route's error writer therefore answers with the same
+problem document an HTTP or MCP caller would get.
+
+The rules are those of [httpbind's input validation](httpbind.md#input-validation).
+A rule a field's Go type cannot carry, such as `minlen` on an `int`, is a
+generation error at the load. A pointer, slice, struct, or other non-scalar
+field accepts only `required`, which a pointer meets by being non-nil.
+
 ### Reading the result
 
 The name is in scope in every component of the module, typed as the callee's
@@ -1057,6 +1094,21 @@ A field of any other type — `int64`, a named string type, a map, a slice of
 pointers — is not readable, and reading one says why. Such a struct can still
 be passed to a component whose parameter is typed with the same name, for
 example `component Row(team: users.Team): html`.
+
+A struct of an imported package is a type wherever a type goes, not only where
+a load returns it. An external's parameters and result, a component parameter,
+and a record field may name one, typed as the table above says, so an
+`external live` can yield a resource's own struct:
+
+```text
+import "example.com/app/resources/metrics"
+
+external live WatchMetrics(id: string): metrics.Point
+```
+
+Only a named, non-generic struct can be named this way. Generation reads it
+from the imported package, and naming a type the package does not declare is
+an error at the reference.
 
 No other binder may take a load's name: a parameter, `{val}`, loop variable, or
 `await` binding of the same name is an error, so the name always means the
@@ -1300,6 +1352,11 @@ subtree waits for, and the declaration says how often each arrives:
 The fallback commits first, exactly as it would for a settle-once binding. After
 that the primary subtree is rendered again for every value the source yields,
 and each render replaces the same region.
+
+The value may be a struct of an imported package, such as `metrics.Point` after
+`import "example.com/app/resources/metrics"`. A source like this lives beside
+the resources a page loads, and the type it yields is theirs. See
+[Reading the result](#reading-the-result).
 
 The leading `context.Context` is required here rather than optional. An endless
 source has to be stoppable, and without a context there is nothing to make it

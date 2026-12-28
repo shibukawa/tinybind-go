@@ -307,6 +307,8 @@ type compiler struct {
 	// loadResolver answers a load's callee signature, and loads holds every
 	// analyzed load by name, in loadOrder.
 	loadResolver LoadResolver
+	// typeResolver mirrors GenerateOptions.TypeResolver.
+	typeResolver TypeResolver
 	loads        map[string]*loadInfo
 	loadOrder    []string
 	// foreignRecords marks the records a load's types contributed, which are Go
@@ -888,6 +890,11 @@ func (c *compiler) resolveType(ref TypeRef) (valueType, error) {
 			result = valueType{kind: kindRecord, name: ref.Name}
 		} else if _, ok := c.enums[ref.Name]; ok {
 			result = valueType{kind: kindEnum, name: ref.Name}
+		} else if imported, err := c.resolveImportedType(ref); imported {
+			if err != nil {
+				return valueType{}, err
+			}
+			result = valueType{kind: kindRecord, name: ref.Name}
 		} else {
 			return valueType{}, c.error(ref.Pos, "unknown type "+ref.Name)
 		}

@@ -31,7 +31,7 @@ var Calls = map[string]*atomic.Int32{"Get": {}, "Teams": {}, "Site": {}}
 var FailSite atomic.Bool
 
 type GetInput struct {
-	ID int ` + "`input:\"id\"`" + `
+	ID int ` + "`input:\"id\" check:\"min=1\"`" + `
 }
 
 type UserDetail struct {
@@ -54,6 +54,9 @@ type Page[T any] struct {
 }
 
 type SiteInput struct{}
+
+// Point is read by no load: only an external live yields it.
+type Point struct{ Value int }
 
 type Site struct{ Title string }
 
@@ -95,6 +98,48 @@ export component Layout(children: html): html {
 }
 `,
 	"pages/page.tb.html": `export component Page(): html { <p>home</p> }`,
+	// feed names a resource type no load returns, and passes a url only to
+	// another external, so nothing it writes spells net/url.
+	"pages/feed/page.tb.html": `import "example.com/app/resources/users"
+
+external live Watch(): users.Point
+external Avatar(): url
+external Shown(link: url): string
+
+export component Page(): html {
+<p class="avatar">{Shown(Avatar())}</p>
+{await point = Watch()}<p class="point">{point.Value}</p>{fallback}<p>waiting</p>{/await}
+}
+`,
+	"pages/feed/externals.go": `package feed
+
+import (
+	"context"
+	"iter"
+	"net/url"
+
+	"example.com/app/resources/users"
+)
+
+func Watch(ctx context.Context) iter.Seq2[users.Point, error] {
+	return func(yield func(users.Point, error) bool) { yield(users.Point{Value: 7}, nil) }
+}
+
+func Avatar() url.URL { return url.URL{Path: "/ada.png"} }
+
+func Shown(link url.URL) string { return "shown " + link.Path }
+`,
+	// links renders an external's url directly, which is not addressable.
+	"pages/links/page.tb.html": `external Home(): url
+
+export component Page(): html { <a href={Home()}>home</a> }
+`,
+	"pages/links/externals.go": `package links
+
+import "net/url"
+
+func Home() url.URL { return url.URL{Path: "/home"} }
+`,
 	"pages/users/id_/page.tb.html": `import "example.com/app/resources/users"
 
 load user  = users.Get(id: id)
@@ -240,6 +285,30 @@ func TestAFailingLoadChoosesTheResponse(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "<html>") {
 		t.Errorf("a failed load wrote part of the page:\n%s", rec.Body)
+	}
+}
+
+func TestALoadRefusesAnInputItsChecksRefuse(t *testing.T) {
+	reset()
+	rec := get("/users/0")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, ` + "`\"field\":\"id\",\"location\":\"input\"`" + `) || strings.Contains(body, "<html>") {
+		t.Errorf("body = %s", body)
+	}
+	if got := users.Calls["Get"].Load(); got != 0 {
+		t.Errorf("Get was called %d times with an input its check refuses", got)
+	}
+}
+
+func TestExternalsReadImportedTypesAndURLs(t *testing.T) {
+	reset()
+	if rec := get("/links"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), ` + "`href=\"/home\"`" + `) {
+		t.Errorf("links: status = %d, body = %s", rec.Code, rec.Body)
+	}
+	if rec := get("/feed"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "shown /ada.png") {
+		t.Errorf("feed: status = %d, body = %s", rec.Code, rec.Body)
 	}
 }
 

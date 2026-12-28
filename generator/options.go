@@ -239,6 +239,12 @@ type Options struct {
 	// callee alone regenerates only with -force, as any change in another
 	// package does.
 	TemplateLoadResolver htmlbind.LoadResolver `json:"-"`
+	// TemplateTypeResolver answers the Go type an imported HTML template type
+	// names, such as users.Point in an external live's result. Nil
+	// type-checks the imported package with the go command run in the
+	// template directory. It is outside the generation stamp for the same
+	// reason TemplateLoadResolver is.
+	TemplateTypeResolver htmlbind.TypeResolver `json:"-"`
 	// TemplateExternalsWithoutContext makes an HTML template external whose Go
 	// implementation takes a context.Context a generation error (an external
 	// live stays allowed); see

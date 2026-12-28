@@ -3,6 +3,8 @@ package htmlbind
 import (
 	"context"
 	"sync"
+
+	"github.com/shibukawa/tinybind-go/internal/bindcore/bindlite"
 )
 
 // Loaded is the value of one template load together with its identity: the
@@ -209,3 +211,43 @@ func preloadChain(ctx context.Context, wrappers []Wrapper, leaf Fragment) error 
 	}
 	return Concurrent(ctx, tasks...)
 }
+
+// FieldError is one input field a load refused, the same value an HTTP binder
+// reports for a field it refuses.
+type FieldError = bindlite.FieldError
+
+// InputField builds the failure of one load input field, named as a load
+// argument names it. Generated code calls it.
+func InputField(field, message string) FieldError {
+	return bindlite.Field(field, "input", message)
+}
+
+// InvalidLoadInput is the outcome of a load whose input broke its check or
+// enum tags, or nil when fields is empty. Generated code calls it before Load,
+// so a refused input never reaches the callee or the load hook.
+//
+// The error is a *LoadError unwrapping to the 400 validation error BindObject
+// returns for the same input, so the route's error writer answers a page and an
+// MCP client alike.
+func InvalidLoadInput(name, callee string, fields []FieldError) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	return &LoadError{Name: name, Callee: callee, Err: bindlite.Validation(fields...)}
+}
+
+// CheckEmail, CheckUUID, CheckDate, CheckTime and CheckDateTime are the format
+// rules of a check tag, for the code a load's input check generates.
+func CheckEmail(s string) bool { return bindlite.CheckEmail(s) }
+
+// CheckUUID reports whether s is a UUID. See [CheckEmail].
+func CheckUUID(s string) bool { return bindlite.CheckUUID(s) }
+
+// CheckDate reports whether s is an ISO date. See [CheckEmail].
+func CheckDate(s string) bool { return bindlite.CheckDate(s) }
+
+// CheckTime reports whether s is an ISO time. See [CheckEmail].
+func CheckTime(s string) bool { return bindlite.CheckTime(s) }
+
+// CheckDateTime reports whether s is an RFC 3339 datetime. See [CheckEmail].
+func CheckDateTime(s string) bool { return bindlite.CheckDateTime(s) }

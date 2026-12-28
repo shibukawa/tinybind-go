@@ -690,10 +690,23 @@ out, err := htmlbind.GenerateModule("page.tb.html", source, htmlbind.GenerateOpt
 同じ resolver を `htmlbind.WithAnalysisLoads` で受け取ります。load を宣言しないテンプレート
 では呼ばれません。
 
-`routetree.GenerateTree` とパッケージ用ジェネレータは既定の resolver を持ち、import された
-パッケージをルートのディレクトリで go コマンドを使って型検査します。生成コードをビルド
+各 `GoField` は struct の `Tag` を持ち、コンパイラはそこから入力の `check` と `enum` の
+規則を読みます。load は呼び出す前にそれを検査し、拒否した入力は 400 の検証エラーを unwrap
+する `*htmlbind.LoadError` になります。`Tag` を空にする resolver では、この検査は行われません。
+
+テンプレートは、どの load も記述しない import 先の struct を直接書くこともできます
+(`external live Watch(): metrics.Point` など)。その場合、生成時に
+`GenerateOptions.TypeResolver` に import パスと名前で型を問い合わせます。答えは `GoType` と、
+同じ形の `Structs` の表です。解析用のエントリポイントは `htmlbind.WithAnalysisTypes` で
+受け取ります。import 先の型を書かないテンプレートや、load がすでに返す型しか書かない
+テンプレートでは呼ばれません。
+
+`routetree.GenerateTree` とパッケージ用ジェネレータはどちらの resolver も既定で持ち、import
+されたパッケージをルートのディレクトリで go コマンドを使って型検査します。生成コードをビルド
 するときに行われることと同じです。パッケージをすでに持っているなら
-`routetree.GenerateOptions.LoadResolver` を設定してください。`htmlbind.LoadRefs` は何も
+`routetree.GenerateOptions.LoadResolver` / `TypeResolver`(ジェネレータでは
+`TemplateLoadResolver` / `TemplateTypeResolver`)を設定してください。期待される形は
+`loadscan` の `Describe` と `DescribeType` を参照してください。`htmlbind.LoadRefs` は何も
 解決せずに、テンプレートが何を load するかを返します。
 
 実行時、load の失敗は何かを書く前に `*htmlbind.LoadError` として返ります。leaf でも
