@@ -166,6 +166,8 @@ type renderOptions struct {
 	dataURLMediaTypesSet bool
 	// loadHook is consulted by every template load before its callee runs.
 	loadHook LoadHook
+	// absentLoad decides which failures make an optional load absent.
+	absentLoad AbsentLoadRule
 }
 
 // DefaultBoundaryPrefix names the placeholder element a progressive render

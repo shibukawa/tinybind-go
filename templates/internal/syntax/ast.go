@@ -106,6 +106,10 @@ type LoadDecl struct {
 	Function string    `json:"function"`
 	CallPos  Position  `json:"callPos"`
 	Args     []LoadArg `json:"args,omitempty"`
+	// Optional marks `load name? = ...`: a load whose value may be absent,
+	// because the failure the framework's absence rule accepts makes it absent
+	// rather than ending the render.
+	Optional bool `json:"optional,omitempty"`
 }
 
 func (*LoadDecl) declarationNode() {}

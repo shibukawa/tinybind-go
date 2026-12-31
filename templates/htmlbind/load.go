@@ -147,7 +147,9 @@ type LoadRef struct {
 	// ImportPath is the package the callee belongs to, and Function its name.
 	ImportPath string
 	Function   string
-	Pos        Position
+	// Optional is true for a load declared as possibly absent, `load name? = ...`.
+	Optional bool
+	Pos      Position
 }
 
 // LoadRefs parses a template module and returns the loads it declares, in
@@ -165,7 +167,7 @@ func LoadRefs(filename string, source []byte) ([]LoadRef, error) {
 			continue
 		}
 		importPath, _ := importPathFor(module, decl.Package)
-		refs = append(refs, LoadRef{Name: decl.Name, ImportPath: importPath, Function: decl.Function, Pos: decl.Pos})
+		refs = append(refs, LoadRef{Name: decl.Name, ImportPath: importPath, Function: decl.Function, Optional: decl.Optional, Pos: decl.Pos})
 	}
 	return refs, nil
 }
@@ -188,8 +190,11 @@ func importPathFor(module *Module, alias string) (string, bool) {
 type loadInfo struct {
 	decl       *LoadDecl
 	importPath string
-	// result is what reading the name yields.
+	// result is what reading the name yields. An optional load's is optional.
 	result valueType
+	// pointer marks a callee whose result is already a pointer, which an
+	// optional load reads as the same optional value rather than wrapping again.
+	pointer bool
 	// input is the Go spelling of In, and inputFields its settable fields by
 	// argument name.
 	input       string
@@ -344,6 +349,15 @@ func (c *compiler) registerLoads() error {
 		result, err := c.resolveType(ref)
 		if err != nil {
 			return err
+		}
+		info.pointer = fn.Output.Kind == GoKindPointer
+		if decl.Optional {
+			if result.kind == kindHTML || result.kind == kindBool {
+				return c.error(decl.Pos, "load "+decl.Name+"? returns "+result.required().String()+
+					", whose absence a template cannot test; return a struct holding it")
+			}
+			// Absent and a nil result read alike: both are no value.
+			result.optional = true
 		}
 		info.result = result
 		// Every argument has to name a field before any component is typed, so
@@ -744,7 +758,7 @@ func (c *compiler) loadRefs() []LoadRef {
 	var refs []LoadRef
 	for _, name := range c.loadOrder {
 		load := c.loads[name]
-		refs = append(refs, LoadRef{Name: name, ImportPath: load.importPath, Function: load.decl.Function, Pos: load.decl.Pos})
+		refs = append(refs, LoadRef{Name: name, ImportPath: load.importPath, Function: load.decl.Function, Optional: load.decl.Optional, Pos: load.decl.Pos})
 	}
 	return refs
 }
@@ -802,8 +816,20 @@ func (e *goEmitter) emitLoadFunc(component *TemplateDecl, info *componentInfo, f
 		if len(keys) > 0 {
 			key = strings.Join(keys, " + ")
 		}
-		call := fmt.Sprintf("value.%s, err = htmlbind.Load(ctx, %s, %s, %s, func(ctx context.Context) (%s, error) {\n\treturn %s.%s(ctx, in)\n})",
-			load.fieldName, strconv.Quote(name), strconv.Quote(load.callee()), key, goType(load.result),
+		// An optional load's closure returns the callee's own result; the
+		// runtime adds the pointer that carries absence, unless the result is
+		// one already.
+		function, result := "Load", goType(load.result)
+		if load.decl.Optional {
+			function = "LoadOptional"
+			if load.pointer {
+				function = "LoadOptionalPointer"
+			} else {
+				result = goType(load.result.required())
+			}
+		}
+		call := fmt.Sprintf("value.%s, err = htmlbind.%s(ctx, %s, %s, %s, func(ctx context.Context) (%s, error) {\n\treturn %s.%s(ctx, in)\n})",
+			load.fieldName, function, strconv.Quote(name), strconv.Quote(load.callee()), key, result,
 			load.decl.Package, load.decl.Function)
 		// The input is checked as BindObject checks it, before the callee or
 		// the load hook sees it.

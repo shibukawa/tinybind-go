@@ -752,6 +752,40 @@ identity, so a refused identity is asked about once per render. A render
 without the option loads as before. `external` calls do not pass through the
 hook.
 
+#### Deciding what an optional load's absence means
+
+A template can declare a load whose value may be absent, `load viewer? =
+me.Get()`, so a page that works signed in and signed out reads what anyone may
+read and branches on the rest. This module does not guess which failures mean
+"not signed in". `htmlbind.WithAbsentLoad` tells it:
+
+```go
+htmlbind.RenderChain(w, wrappers, leaf,
+	htmlbind.WithContext(r.Context()),
+	htmlbind.WithLoadHook(authorize),
+	htmlbind.WithAbsentLoad(func(ctx context.Context, callee string, err error) bool {
+		// Absent when signing in would let the caller read it.
+		return pwruntime.SignInRequired(err)
+	}))
+```
+
+- The rule sees the failure itself, not the `*LoadError` around it: the hook's
+  refusal and an error the callee returned alike. A resource that re-checks its
+  caller inside its function is therefore covered too.
+- It is asked only about an optional load. A plain load fails on what the rule
+  would accept, and an optional load fails on what it refuses, so a missing
+  record is still a 404 and a database error still a 500. A refused input
+  (a broken `check` tag) is never asked about.
+- Without the option nothing is absent, and an optional load behaves exactly
+  like a plain one.
+- The memo holds the callee's outcome, not the decision. A plain and an
+  optional load of the same identity in one render share a single call.
+- An absent value's `Loaded.Key` differs from a present one's, so a `@cache`
+  component handed the load stores separate renderings for the two. This holds
+  whatever `WithCacheScope` says. A `@cache` component that evaluates an
+  optional load itself is a generation error, since its key holds only its
+  parameters.
+
 ### Naming an operation instead of a handler
 
 `GenerateOptions.ServerActionNames = htmlbind.ActionNamesResolved` lets
@@ -812,8 +846,15 @@ direct `Emitter.Registry` caller fills them itself.
 
 `routetree.Result.Routes` carries each route with `Capabilities` filled in from
 its compiled templates, layouts first: the loads (`Loads`, each with its import
-path and function), the operation IDs its forms post to (`Actions`), and those
-forms with their fields (`Forms`). That is what invalidation, an agent's tool
+path and function, and `Optional` for one declared `load name? = ...`), the
+operation IDs its forms post to (`Actions`), and those forms with their fields
+(`Forms`). A page meant to work signed out can be checked at generation time:
+every resource that needs sign-in should be read through an optional load.
+`ActionRef.Guards` names the optional values whose presence tests enclose a
+form within its component, outermost first, so `<form>` inside `{if viewer}`
+reports `viewer`. A form outside any such test that posts to a sign-in-only
+operation shows a signed-out visitor a button that can only be refused. A test
+in a component that renders the form's component is not seen. That is what invalidation, an agent's tool
 list, and a `<link rel="alternate">` to a resource's JSON are built from. Beside
 it, `Contexts` lists the directory contexts covering the route, outermost first;
 see [httpbind_discovered_router.md](httpbind_discovered_router.md).

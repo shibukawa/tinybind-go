@@ -196,6 +196,9 @@ type LoadRef struct {
 	Function   string
 	// Template is the absolute path of the template declaring it.
 	Template string
+	// Optional is true for a load declared as possibly absent,
+	// `load name? = ...`.
+	Optional bool
 }
 
 // Generate discovers the tree and emits its Go files, discarding the public
@@ -312,7 +315,7 @@ func GenerateTree(options GenerateOptions) (Result, error) {
 		}
 		var found PageCapabilities
 		for _, load := range compiled.Loads {
-			found.Loads = append(found.Loads, LoadRef{Name: load.Name, ImportPath: load.ImportPath, Function: load.Function, Template: path})
+			found.Loads = append(found.Loads, LoadRef{Name: load.Name, ImportPath: load.ImportPath, Function: load.Function, Template: path, Optional: load.Optional})
 		}
 		for _, ref := range compiled.ActionRefs {
 			if ref.Operation {

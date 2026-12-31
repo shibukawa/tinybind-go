@@ -735,6 +735,37 @@ htmlbind.RenderChain(w, wrappers, leaf,
 拒否された識別子への問い合わせは 1 回の描画につき 1 回です。このオプションのない描画は
 従来どおりに load します。`external` の呼び出しはフックを通りません。
 
+#### 省略可能な load の「不在」を決める
+
+テンプレートは値が不在になりうる load を `load viewer? = me.Get()` と宣言できます。
+これでサインイン時にもサインアウト時にも動くページが、誰でも読めるものを読み、残りは分岐で扱えます。
+どの失敗が「サインインしていない」を意味するかを、このモジュールは推測しません。
+`htmlbind.WithAbsentLoad` で指定します。
+
+```go
+htmlbind.RenderChain(w, wrappers, leaf,
+	htmlbind.WithContext(r.Context()),
+	htmlbind.WithLoadHook(authorize),
+	htmlbind.WithAbsentLoad(func(ctx context.Context, callee string, err error) bool {
+		// サインインすれば読めるなら不在とする。
+		return pwruntime.SignInRequired(err)
+	}))
+```
+
+- 規則が受け取るのは失敗そのもので、それを包む `*LoadError` ではありません。フックの拒否も、
+  呼び出し先が自分で返したエラーも同じように渡ります。関数の中で呼び出し元を再チェックする
+  リソースも対象になります。
+- 問い合わせるのは省略可能な load についてだけです。通常の load は規則が受け入れる失敗でも失敗し、
+  省略可能な load も規則が拒む失敗では失敗します。存在しないレコードは 404、データベースの
+  エラーは 500 のままです。入力の拒否(`check` タグ違反)は規則に問い合わせません。
+- このオプションがなければ何も不在にならず、省略可能な load は通常の load とまったく同じに振る舞います。
+- メモが保持するのは呼び出し先の結果で、判定ではありません。同じ識別子の通常の load と
+  省略可能な load は、1 回の描画で 1 回の呼び出しを共有します。
+- 不在の値の `Loaded.Key` は存在する値のものと異なります。そのため load を受け取る `@cache`
+  コンポーネントは、両者を別々に保存します。`WithCacheScope` の値に関係なくそうなります。
+  省略可能な load を自分で評価する `@cache` コンポーネントは生成時エラーです。そのキーには
+  パラメータしか入らないためです。
+
 ### ハンドラの代わりにオペレーションを指す
 
 `GenerateOptions.ServerActionNames = htmlbind.ActionNamesResolved` にすると、
@@ -790,8 +821,15 @@ registry を描画する前にそれを埋めます。`Emitter.Registry` を直�
 ### ページが何を読むかを報告する
 
 `routetree.Result.Routes` は、コンパイルしたテンプレートから `Capabilities` を埋めた各
-ルートを持ちます(レイアウトが先)。load(`Loads`、それぞれ import パスと関数名付き)、
+ルートを持ちます(レイアウトが先)。load(`Loads`、それぞれ import パスと関数名付きで、
+`load name? = ...` と宣言したものは `Optional`)、
 フォームが POST するオペレーション ID(`Actions`)、そのフォームとフィールド(`Forms`)です。
+サインアウト時にも動くはずのページは、生成時に検査できます。サインインが必要なリソースは
+すべて省略可能な load で読んでいるべきです。`ActionRef.Guards` は、コンポーネント内でフォームを
+囲む存在テストの対象名を外側から順に並べます。`{if viewer}` の中の `<form>` は `viewer` を報告します。
+そうしたテストの外にあって、サインイン必須のオペレーションへ POST するフォームは、サインアウトした
+訪問者に拒否されるだけのボタンを見せます。フォームのコンポーネントを描画する側のコンポーネントにある
+テストは見えません。
 無効化、エージェントのツール一覧、リソースの JSON への `<link rel="alternate">` はここから
 組み立てます。その隣の `Contexts` は、ルートを覆うディレクトリコンテキストを外側から順に並べます。
 [httpbind_discovered_router.ja.md](httpbind_discovered_router.ja.md) を参照してください。

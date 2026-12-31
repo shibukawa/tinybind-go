@@ -510,6 +510,20 @@ func (e *goEmitter) emitCachePolicy(component *TemplateDecl, prefix, params, hea
 	// path the generator was invoked with, so the same source produces the same
 	// key on every machine. Template files of one package share a directory, so
 	// base names are unique within it.
+	// A hit skips the component's own loads, so its key has to determine them.
+	// Whether an optional load is absent turns on the caller, not on the
+	// parameters the key holds, so a stored rendering would reach a render the
+	// value was absent for. A component handed the load keys on its identity,
+	// which tells absence apart.
+	if e.c.isEntry(info) {
+		for _, name := range info.loadReach {
+			if e.c.loads[name].decl.Optional {
+				return e.c.error(component.Pos, "@cache component "+component.Name+" evaluates the optional load "+name+
+					", whose absence depends on the caller rather than on the parameters a cached rendering is keyed on; "+
+					"render the cached part as a component that is handed "+name+", or as one that does not read it")
+			}
+		}
+	}
 	identity := e.pkg + "/" + path.Base(e.c.filename) + ":" + component.Name
 	id := identity + ":" + fingerprint(head+"\x00"+ops)
 	var parts []string
@@ -1250,23 +1264,77 @@ func jsonForScriptCall(expr Expr) (*CallExpr, bool) {
 }
 
 func (e *goEmitter) emitIfOp(p *planEmitter, node *syntax.IfNode) error {
-	condition, err := e.exprCode(node.Condition, p.scope)
+	test := e.c.presenceTests[node]
+	conditionExpr := node.Condition
+	if test != nil {
+		conditionExpr = test.operand
+	}
+	condition, err := e.exprCode(conditionExpr, p.scope)
 	if err != nil {
 		return err
 	}
-	then := &planEmitter{e: e, scope: p.scope}
-	if err := e.emitOps(then, node.Then); err != nil {
-		return err
+	if test != nil {
+		if test.negated {
+			condition += " == nil"
+		} else {
+			condition += " != nil"
+		}
 	}
+	then := &planEmitter{e: e, scope: p.scope}
 	otherwise := &planEmitter{e: e, scope: p.scope}
-	if err := e.emitOps(otherwise, node.Else); err != nil {
-		return err
+	present, presentNodes := then, node.Then
+	if test != nil && test.negated {
+		present, presentNodes = otherwise, node.Else
+	}
+	for _, branch := range []struct {
+		p     *planEmitter
+		nodes []Node
+	}{{then, node.Then}, {otherwise, node.Else}} {
+		var err error
+		if test != nil && test.narrowed != "" && branch.p == present && len(presentNodes) > 0 {
+			err = e.emitNarrowed(branch.p, test.narrowed, branch.nodes)
+		} else {
+			err = e.emitOps(branch.p, branch.nodes)
+		}
+		if err != nil {
+			return err
+		}
 	}
 	p.flush()
-	withContext := e.usesRenderContext(node.Condition)
+	withContext := e.usesRenderContext(conditionExpr)
 	p.op(fmt.Sprintf("%s(func(%s) bool { return %s },\n%s,\n%s)",
 		ctxOp("If", withContext), closureParams(p.scope.goType, withContext), condition,
 		indentBlock(then.literal(), "\t"), indentBlock(otherwise.literal(), "\t")))
+	return nil
+}
+
+// emitNarrowed writes the branch of a presence test where the tested name is
+// present. It is a value binding of the dereferenced value under the same name,
+// so the branch reads a required value as a field, exactly as {val} does.
+func (e *goEmitter) emitNarrowed(p *planEmitter, name string, nodes []Node) error {
+	path, ok := p.scope.paths[name]
+	if !ok {
+		return fmt.Errorf("unknown identifier %s", name)
+	}
+	t := p.scope.types[name].required()
+	e.scopeCount++
+	scopeType := fmt.Sprintf("%sPresent%d", p.scope.builder, e.scopeCount)
+	builder := scopeType + "Ops"
+	inner := p.scope.child(scopeType, builder)
+	field := goPublicName(name)
+	inner.paths[name] = field
+	inner.types[name] = t
+	fmt.Fprintf(&e.declarations, "type %s struct {\n\tOuter %s\n\t%s %s\n}\n\n", scopeType, p.scope.goType, field, goType(t))
+	fmt.Fprintf(&e.declarations, "var %s = htmlbind.Builder[%s]{}\n\n", builder, scopeType)
+	body := &planEmitter{e: e, scope: inner}
+	if err := e.emitOps(body, nodes); err != nil {
+		return err
+	}
+	p.flush()
+	p.raw(fmt.Sprintf("%s.Val(\n\tfunc(%s) %s { return *%s.%s },\n\tfunc(%s %s, value %s) %s { return %s{Outer: %s, %s: value} },\n%s)",
+		p.scope.builder, closureParams(p.scope.goType, false), goType(t), receiverIdent, path,
+		receiverIdent, p.scope.goType, goType(t), scopeType, scopeType, receiverIdent, field,
+		indentBlock(body.literal(), "\t")))
 	return nil
 }
 

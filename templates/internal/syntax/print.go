@@ -429,7 +429,11 @@ func (m *modulePrinter) externalDecl(d *ExternalDecl) {
 // LoadString renders a load declaration the way the parser reads it back.
 func LoadString(d *LoadDecl) string {
 	var b strings.Builder
-	b.WriteString("load " + d.Name + " = " + d.Package + "." + d.Function + "(")
+	b.WriteString("load " + d.Name)
+	if d.Optional {
+		b.WriteString("?")
+	}
+	b.WriteString(" = " + d.Package + "." + d.Function + "(")
 	for i, arg := range d.Args {
 		if i > 0 {
 			b.WriteString(", ")
