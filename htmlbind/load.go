@@ -50,13 +50,83 @@ func (e *LoadError) Unwrap() error { return e.Err }
 // the load's outcome: the callee is not called, and the refusal is memoized and
 // wrapped exactly as the callee's own error would be.
 func Load[T any](ctx context.Context, name, callee, key string, call func(context.Context) (T, error)) (Loaded[T], error) {
+	value, identity, err := runLoad(ctx, name, callee, key, call)
+	if err != nil {
+		return Loaded[T]{}, err
+	}
+	return Loaded[T]{Value: value, Key: identity}, nil
+}
+
+// LoadOptional runs one template load declared as possibly absent, written
+// `load name? = ...`. Generated code calls it; an application does not.
+//
+// It is [Load], except for a failure the render's absence rule accepts (see
+// [WithAbsentLoad]): that makes the value absent, a nil Value, rather than
+// ending the render. Any other failure is returned exactly as Load returns it.
+//
+// The memo holds the callee's outcome, not the decision, so a plain load and an
+// optional load of the same identity in one render share one call: the plain
+// one fails on what the optional one reads as absent.
+//
+// An absent value's Key differs from every present one's, so a cached component
+// handed the load never serves a rendering made with the value to a render
+// without it, whatever else the cache key holds.
+func LoadOptional[T any](ctx context.Context, name, callee, key string, call func(context.Context) (T, error)) (Loaded[*T], error) {
+	value, identity, err := runLoad(ctx, name, callee, key, call)
+	if err != nil {
+		if absentLoad(ctx, callee, err) {
+			return Loaded[*T]{Key: identity + absentKeySuffix}, nil
+		}
+		return Loaded[*T]{}, err
+	}
+	return Loaded[*T]{Value: &value, Key: identity}, nil
+}
+
+// LoadOptionalPointer is [LoadOptional] for a callee whose result is already a
+// pointer, which a template reads as optional anyway: an absent value is nil, as
+// a nil result is, and only the Key tells the two apart. Generated code calls it.
+func LoadOptionalPointer[T any](ctx context.Context, name, callee, key string, call func(context.Context) (*T, error)) (Loaded[*T], error) {
+	value, identity, err := runLoad(ctx, name, callee, key, call)
+	if err != nil {
+		if absentLoad(ctx, callee, err) {
+			return Loaded[*T]{Key: identity + absentKeySuffix}, nil
+		}
+		return Loaded[*T]{}, err
+	}
+	return Loaded[*T]{Value: value, Key: identity}, nil
+}
+
+// absentKeySuffix marks the identity of an absent load. A key is callee, NUL,
+// then argument encodings, none of which contains this byte sequence at its end
+// by accident: every argument encoding is length-prefixed.
+const absentKeySuffix = "\x00absent"
+
+// absentLoad reports whether a load's failure makes an optional load's value
+// absent under the render's rule. Only a callee's or the hook's refusal is
+// asked about; a render cancelled while waiting for another reader's call is
+// not a failure of the load.
+func absentLoad(ctx context.Context, callee string, err error) bool {
+	rule, _ := ctx.Value(absentLoadKey{}).(AbsentLoadRule)
+	if rule == nil {
+		return false
+	}
+	loadErr, ok := err.(*LoadError)
+	if !ok {
+		return false
+	}
+	return rule(ctx, callee, loadErr.Err)
+}
+
+// runLoad is the call both load forms make: the hook, the memo, and the
+// wrapping of a failure in *LoadError. It answers the value with its identity.
+func runLoad[T any](ctx context.Context, name, callee, key string, call func(context.Context) (T, error)) (T, string, error) {
+	var zero T
 	identity := callee + "\x00" + key
 	hook, _ := ctx.Value(loadHookKey{}).(LoadHook)
 	if hook != nil {
 		inner := call
 		call = func(ctx context.Context) (T, error) {
 			if err := hook(ctx, callee); err != nil {
-				var zero T
 				return zero, err
 			}
 			return inner(ctx)
@@ -66,9 +136,9 @@ func Load[T any](ctx context.Context, name, callee, key string, call func(contex
 	if memo == nil {
 		value, err := call(ctx)
 		if err != nil {
-			return Loaded[T]{}, &LoadError{Name: name, Callee: callee, Err: err}
+			return zero, identity, &LoadError{Name: name, Callee: callee, Err: err}
 		}
-		return Loaded[T]{Value: value, Key: identity}, nil
+		return value, identity, nil
 	}
 	memo.mu.Lock()
 	entry, started := memo.calls[identity]
@@ -93,19 +163,43 @@ func Load[T any](ctx context.Context, name, callee, key string, call func(contex
 		select {
 		case <-entry.done:
 		case <-ctx.Done():
-			return Loaded[T]{}, ctx.Err()
+			return zero, "", ctx.Err()
 		}
 	}
 	if entry.err != nil {
-		return Loaded[T]{}, entry.err
+		return zero, identity, entry.err
 	}
 	value, _ := entry.value.(T)
-	return Loaded[T]{Value: value, Key: identity}, nil
+	return value, identity, nil
 }
 
 type loadMemoKey struct{}
 
 type loadHookKey struct{}
+
+type absentLoadKey struct{}
+
+// AbsentLoadRule decides, for a load declared as possibly absent, whether a
+// failure makes its value absent instead of ending the render. callee is the
+// string a [LoadHook] receives, and err is the failure itself: the hook's
+// refusal or the callee's own error alike, not the *LoadError wrapping it.
+//
+// It is asked only about an optional load. A plain load's failure ends the
+// render whatever the rule would say. It may run from several goroutines at
+// once, since a chain's loads run concurrently.
+type AbsentLoadRule func(ctx context.Context, callee string, err error) bool
+
+// WithAbsentLoad installs the absence rule for every optional template load of
+// the render, including loads made by nested components. Without one, nothing
+// is absent: an optional load fails exactly as a plain one does. A nil rule
+// installs nothing.
+//
+// A framework whose resources refuse a signed-out caller would answer true for
+// a refusal that signing in would lift, so a page can show what anyone may read
+// and branch on the rest.
+func WithAbsentLoad(rule AbsentLoadRule) Option {
+	return func(o *renderOptions) { o.absentLoad = rule }
+}
 
 // LoadHook is consulted by every template load of a render before its callee
 // runs. callee is the string Load receives, the function qualified by its
@@ -129,13 +223,13 @@ func WithLoadHook(hook LoadHook) Option {
 }
 
 // withLoads returns ctx prepared for the render's template loads: carrying the
-// options' hook, if any, and a memo when the chain declares loads.
+// options' hook and absence rule, if any, and a memo when the chain declares loads.
 //
 // A nil ctx stays nil when there is nothing to install, so a render supplied no
 // context can still be told apart from one supplied context.Background.
 func withLoads(ctx context.Context, opts *renderOptions, wrappers []Wrapper, leaf Fragment) context.Context {
 	loads := chainLoads(wrappers, leaf)
-	if opts.loadHook == nil && !loads {
+	if opts.loadHook == nil && opts.absentLoad == nil && !loads {
 		return ctx
 	}
 	if ctx == nil {
@@ -143,6 +237,9 @@ func withLoads(ctx context.Context, opts *renderOptions, wrappers []Wrapper, lea
 	}
 	if opts.loadHook != nil {
 		ctx = context.WithValue(ctx, loadHookKey{}, opts.loadHook)
+	}
+	if opts.absentLoad != nil {
+		ctx = context.WithValue(ctx, absentLoadKey{}, opts.absentLoad)
 	}
 	if loads {
 		ctx = withLoadMemo(ctx)

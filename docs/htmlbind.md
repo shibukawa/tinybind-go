@@ -195,7 +195,29 @@ export component Status(active: bool): html {
 {/if}
 ```
 
-The condition must have type `bool`.
+The condition must have type `bool`, or be an optional value (`T?`), which
+tests whether it is present:
+
+```text
+export component Header(viewer: Viewer?): html {
+{if viewer}
+  <p>{viewer.displayName}</p>
+{else}
+  <a href="/login">Sign in</a>
+{/if}
+}
+```
+
+When the condition is a name, the name is required (`Viewer` rather than
+`Viewer?`) in the branch where it is present, so its fields can be read there.
+Reading a field anywhere else is a generation error. `{if not viewer}` tests for
+absence, and then the `else` branch is the present one. An optional field such
+as `{if user.nickname}` can be tested too, but only a name narrows. To read the
+field's value, bind it first with `{val}`.
+
+A `bool?` cannot be a condition, because it could mean either its presence or
+its value. Test its presence with `flag != null`, or pass a `bool`. An optional
+`html` parameter is a slot, which `<slot>` already handles.
 
 ## Loops
 
@@ -1145,11 +1167,57 @@ if in.ID == 0 {
 A page is a read of its resources, and a page rendered with one of them
 missing would show something false.
 
+### A load that may be absent
+
+A page that works signed in and signed out reads some resources anyone may read
+and some that need the visitor signed in. Mark a load whose value may be absent
+with `?` after its name:
+
+```text
+import "example.com/app/resources/me"
+import "example.com/app/resources/rooms"
+
+load viewer? = me.Get()
+load list    = rooms.List()
+
+export component Page(): html {
+<header>
+  {if viewer}
+    <p>{viewer.DisplayName}</p>
+  {else}
+    <a href="/auth/login?next=/">Sign in to bid</a>
+  {/if}
+</header>
+<ul>{for room in list.Rooms}<li>{room.Title}</li>{/for}</ul>
+}
+```
+
+The name is typed `Out?`, so it is read inside a presence test, like any
+optional value. It is absent only when the load fails in a way your framework's
+absence rule accepts, such as a refusal that signing in would lift (see
+[WithAbsentLoad](htmlbind_frameworkowner.md#deciding-what-an-optional-loads-absence-means)).
+Every other failure still ends the render as above, so a missing room is still a
+404 and a database error still a 500. Without such a rule nothing is absent, and
+the load fails like a plain one. A plain `load` never becomes absent.
+
+A callee that already returns a pointer reads as the same `Out?`. Then absent
+and a nil result look the same to the template. A load whose result is a `bool`
+cannot be optional, because its absence could not be tested.
+
+A component may be handed the value as a parameter typed `Out?`, as `Header`
+above is, and branch on it the same way.
+
 ### Caching
 
 A `@cache` component that evaluates its loads keys on its parameters, which
 determine the loads' arguments, so a hit skips the fetch. One that is handed a
-load keys on the load's identity too — the callee and its argument values.
+load keys on the load's identity too — the callee and its argument values. An
+absent value has an identity of its own, so a rendering stored for a visitor
+who had the value never reaches one who did not.
+
+A `@cache` component cannot evaluate an optional load itself. Its key holds only
+its parameters, and whether the value is absent depends on who is asking, which
+the parameters do not say. Cache a component that is handed the load instead.
 
 ## Async components
 

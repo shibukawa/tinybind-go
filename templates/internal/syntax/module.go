@@ -392,7 +392,8 @@ func (p *moduleParser) parseExternalDecl(start int) (*ExternalDecl, error) {
 	return &ExternalDecl{Kind: "template:external", Pos: positionAt(p.source, start), Name: name, Async: async, Live: live, Parameters: params, Result: result}, nil
 }
 
-// parseLoadDecl reads `load name = alias.Func(field: expr, ...)`.
+// parseLoadDecl reads `load name = alias.Func(field: expr, ...)`, or
+// `load name? = ...` for a load whose value may be absent.
 //
 // Arguments are named rather than positional because each one sets a field of
 // the callee's input struct, and a struct literal is keyed: a positional list
@@ -406,6 +407,9 @@ func (p *moduleParser) parseLoadDecl(start int) (*LoadDecl, error) {
 	if err := requireLowerCamel(name); err != nil {
 		return nil, p.errAt(nameStart, "load name "+err.Error())
 	}
+	// The marker is written against the name, as a type's is against the type:
+	// `viewer?` is the binding that may be absent.
+	optional := p.accept('?')
 	if err := p.expect('='); err != nil {
 		return nil, err
 	}
@@ -424,7 +428,7 @@ func (p *moduleParser) parseLoadDecl(start int) (*LoadDecl, error) {
 		return nil, p.errAt(callStart, "load "+name+" calls "+callee+", which is not exported")
 	}
 	decl := &LoadDecl{Kind: "template:load", Pos: positionAt(p.source, start), Name: name,
-		Package: pkg, Function: function, CallPos: positionAt(p.source, callStart)}
+		Package: pkg, Function: function, CallPos: positionAt(p.source, callStart), Optional: optional}
 	if err := p.expect('('); err != nil {
 		return nil, err
 	}

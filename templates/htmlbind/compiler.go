@@ -327,6 +327,10 @@ type compiler struct {
 	// declared there is spelled without a qualifier.
 	typedBindings map[string]typedBinding
 	importPath    string
+	// presenceTests are the ifs testing an optional value for presence, and
+	// guards the names whose presence encloses the markup being analyzed.
+	presenceTests map[*syntax.IfNode]*presenceTest
+	guards        []string
 }
 
 type CompileError struct {
@@ -356,6 +360,7 @@ func newCompiler(filename, source string, module *Module, collapseWhitespace boo
 		foreignRecords:     map[string]bool{},
 		foreignImports:     map[string]string{},
 		hiddenFields:       map[string]string{},
+		presenceTests:      map[*syntax.IfNode]*presenceTest{},
 	}
 }
 
@@ -970,22 +975,20 @@ func (c *compiler) analyzeNodes(nodes []syntax.Node, scope map[string]valueType)
 				return err
 			}
 		case *syntax.IfNode:
-			t, err := c.infer(node.Condition, scope)
+			test, err := c.analyzeCondition(node, scope)
 			if err != nil {
 				return err
 			}
-			if t.kind != kindBool || t.optional {
-				return c.error(exprPos(node.Condition), "if condition must be bool")
-			}
+			thenScope, elseScope := test.branchScopes(scope)
 			// Branches are mutually exclusive, so each starts from the state
 			// before the if and the result is their union.
 			before := copyUsage(c.slotUsed)
-			if err := c.analyzeNodes(node.Then, copyScope(scope)); err != nil {
+			if err := c.analyzeBranch(node.Then, thenScope, test.presentGuard(true)); err != nil {
 				return err
 			}
 			thenUsed := c.slotUsed
 			c.slotUsed = copyUsage(before)
-			if err := c.analyzeNodes(node.Else, copyScope(scope)); err != nil {
+			if err := c.analyzeBranch(node.Else, elseScope, test.presentGuard(false)); err != nil {
 				return err
 			}
 			for name := range thenUsed {
@@ -2023,7 +2026,7 @@ func (c *compiler) infer(expr Expr, scope map[string]valueType) (valueType, erro
 		object, err = c.infer(expr.Object, scope)
 		if err == nil {
 			if object.optional {
-				err = c.error(expr.Pos, "member access on optional "+object.String())
+				err = c.error(expr.Pos, "member access on optional "+object.String()+presenceHint(expr.Object))
 			} else if object.kind == kindError {
 				field, ok := errorFields[expr.Member]
 				if !ok {

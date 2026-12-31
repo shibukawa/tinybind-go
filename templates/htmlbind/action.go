@@ -117,6 +117,11 @@ type ActionRef struct {
 	// Fields is then what could be read, and a check that a required input is
 	// present has to allow for the rest.
 	FieldsIncomplete bool
+	// Guards are the optional names whose presence tests enclose the reference
+	// within its component, outermost first: a form inside {if viewer} reports
+	// viewer. A test in a component that renders this one is not seen, and nil
+	// means no enclosing test.
+	Guards []string
 }
 
 // FormField is one named control inside a server-action form.
@@ -268,6 +273,7 @@ func (c *compiler) analyzeServerAction(element string, attribute Attribute, sibl
 		Operation: operation,
 		Element:   element,
 		Pos:       attribute.Pos,
+		Guards:    append([]string(nil), c.guards...),
 	})
 	return nil
 }

@@ -189,7 +189,28 @@ export component Status(active: bool): html {
 {/if}
 ```
 
-条件式は `bool` 型でなければなりません。
+条件式は `bool` 型か、省略可能な値(`T?`)でなければなりません。省略可能な値は、
+値があるかどうかを判定します。
+
+```text
+export component Header(viewer: Viewer?): html {
+{if viewer}
+  <p>{viewer.displayName}</p>
+{else}
+  <a href="/login">サインイン</a>
+{/if}
+}
+```
+
+条件が名前のとき、値がある側の分岐ではその名前は必須(`Viewer?` ではなく `Viewer`)になり、
+そこでフィールドを読めます。それ以外の場所でフィールドを読むと生成時エラーです。
+`{if not viewer}` は値がないことを判定し、その場合は `else` 側が値のある分岐になります。
+`{if user.nickname}` のような省略可能なフィールドも判定できますが、型が絞り込まれるのは
+名前だけです。フィールドの値を読むには、まず `{val}` で束縛してください。
+
+`bool?` は条件にできません。値があることと値そのもののどちらを意味するか曖昧だからです。
+値があるかは `flag != null` で判定するか、`bool` を渡してください。省略可能な `html` パラメータは
+slot で、`<slot>` がすでに扱います。
 
 ## 繰り返し
 
@@ -1041,11 +1062,51 @@ if in.ID == 0 {
 ページはリソースの読み取りであり、そのうち一つが欠けたまま描画されたページは偽りを
 表示することになります。
 
+### 不在になりうる load
+
+サインイン時にもサインアウト時にも動くページは、誰でも読めるリソースと、訪問者のサインインが
+必要なリソースを読みます。値が不在になりうる load は、名前の後ろに `?` を付けて宣言します。
+
+```text
+import "example.com/app/resources/me"
+import "example.com/app/resources/rooms"
+
+load viewer? = me.Get()
+load list    = rooms.List()
+
+export component Page(): html {
+<header>
+  {if viewer}
+    <p>{viewer.DisplayName}</p>
+  {else}
+    <a href="/auth/login?next=/">サインインして入札</a>
+  {/if}
+</header>
+<ul>{for room in list.Rooms}<li>{room.Title}</li>{/for}</ul>
+}
+```
+
+名前の型は `Out?` なので、ほかの省略可能な値と同じく存在の判定の中で読みます。値が不在になるのは、
+フレームワークの不在の規則が受け入れる失敗をしたとき、たとえばサインインすれば解ける拒否のときだけです
+([WithAbsentLoad](htmlbind_frameworkowner.ja.md) を参照)。それ以外の失敗は上と同じく描画を終わらせるので、
+存在しない部屋は 404、データベースのエラーは 500 のままです。規則がなければ何も不在にならず、
+通常の load と同じく失敗します。通常の `load` が不在になることはありません。
+
+すでにポインタを返す呼び出し先も同じ `Out?` として読みます。その場合、不在と nil の結果は
+テンプレートからは区別できません。結果が `bool` の load は、不在を判定できないため省略可能にできません。
+
+component は、上の `Header` のように `Out?` 型のパラメータとして値を受け取り、同じように分岐できます。
+
 ### キャッシュ
 
 自分で load を評価する `@cache` component は引数をキーにします。引数が load の引数を
 決めるので、ヒットすれば取得も省かれます。load を受け取る component は、load の識別子
-—— 呼び出し先と引数の値 —— もキーに含めます。
+—— 呼び出し先と引数の値 —— もキーに含めます。不在の値はそれ自身の識別子を持つので、
+値を持っていた訪問者のために保存した描画が、持っていない訪問者に届くことはありません。
+
+省略可能な load を自分で評価する `@cache` component は作れません。キーには引数しか入らず、
+値が不在かどうかは誰が尋ねているかで決まるため、引数からはわからないからです。load を受け取る
+component の方をキャッシュしてください。
 
 ## 非同期 component
 
